@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quantlibre.app/format/quantities.schema.json",
+  "title": "QuantLibre computed quantities (quantities.json)",
+  "description": "What a project adds up to, computed once for other programs: groups (only accepted measurements count), the workbook, every measurement with its multipliers. Units as codes: m, m2, m3, pcs (or a group formula's own unit). Written next to the project in a package and by the \"Quantities (JSON)\" command; never read back.",
+  "type": "object",
+  "required": ["format", "version", "generatedAt", "generator", "project", "groups", "workbook", "lines", "drawings", "zoneCategories", "variables"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "quantlibre-quantities" },
+    "version": { "const": 1 },
+    "generatedAt": { "type": "string" },
+    "generator": { "type": "string" },
+    "project": {
+      "type": "object",
+      "required": ["id", "name", "schema", "rev"],
+      "additionalProperties": false,
+      "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "schema": { "type": "integer" }, "rev": { "type": "integer" }, "currency": { "type": "string" } }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "folder", "kind", "unit", "lines", "total", "manual", "pending", "derived"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "folder": { "type": "string", "description": "Folder path, \" / \" between levels; empty at the top." },
+          "kind": { "enum": ["area", "length", "count", "volume"] },
+          "unit": { "enum": ["m", "m2", "m3", "pcs"] },
+          "lines": { "type": "integer", "description": "Measurements, accepted or not." },
+          "total": { "type": "number", "description": "Accepted measurements, multipliers applied." },
+          "manual": { "type": "number", "description": "Of the total: typed by hand." },
+          "pending": { "type": "number", "description": "Not accepted after a revision (not in the total)." },
+          "derived": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "perimeter": { "type": "number" }, "baseArea": { "type": "number" }, "wallArea": { "type": "number" }, "planArea": { "type": "number" }, "heightLength": { "type": "number" }, "volume": { "type": "number" } }
+          },
+          "formula": {
+            "type": "object",
+            "required": ["expr"],
+            "additionalProperties": false,
+            "properties": { "expr": { "type": "string" }, "unit": { "type": "string" }, "value": { "type": "number" }, "error": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "workbook": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "level", "description", "heading", "groupIds"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "parentId": { "type": "string" },
+          "level": { "type": "integer", "minimum": 1 },
+          "code": { "type": "string" },
+          "description": { "type": "string" },
+          "unit": { "type": "string" },
+          "heading": { "type": "boolean" },
+          "groupIds": { "type": "array", "items": { "type": "string" } },
+          "quantity": { "type": "number" },
+          "rate": { "type": "number" },
+          "amount": { "type": "number" },
+          "error": { "type": "string", "description": "The formula gives no value: syntax, name, group, cycle, divZero, range, args, tooLong, empty." }
+        }
+      }
+    },
+    "workbookTotal": { "type": "number" },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "groupId", "drawingId", "drawing", "sheet", "method", "value", "multiplier", "quantity", "counted", "zones"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "groupId": { "type": "string" },
+          "drawingId": { "type": "string" },
+          "drawing": { "type": "string" },
+          "sheet": { "type": "string" },
+          "method": { "type": "string" },
+          "value": { "type": "number", "description": "As measured." },
+          "multiplier": { "type": "number", "description": "Its own × its drawing's × its sheet's." },
+          "quantity": { "type": "number", "description": "value × multiplier." },
+          "counted": { "type": "boolean" },
+          "review": { "enum": ["pending", "check", "invalid"] },
+          "zones": { "type": "object", "additionalProperties": { "type": "string" } },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "drawings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "file"],
+        "additionalProperties": false,
+        "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "file": { "type": "string" }, "revision": { "type": "string" } }
+      }
+    },
+    "zoneCategories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "zones"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "zones": { "type": "array", "items": { "type": "object", "required": ["id", "name"], "additionalProperties": false, "properties": { "id": { "type": "string" }, "name": { "type": "string" } } } }
+        }
+      }
+    },
+    "variables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "expr"],
+        "additionalProperties": false,
+        "properties": { "name": { "type": "string" }, "expr": { "type": "string" }, "unit": { "type": "string" }, "value": { "type": "number" }, "error": { "type": "string" } }
+      }
+    }
+  }
+}

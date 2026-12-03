@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quantlibre.app/format/project.schema.json",
+  "title": "QuantLibre project (.quantlibre.json)",
+  "description": "A measurement project: drawings referred to by their files' SHA-256, measurement groups, measurements in drawing coordinates, zones, scales, the workbook and variables. Values: lengths in metres, areas in square metres, volumes in cubic metres, counts in pieces; `value` of a measurement is exact (never rounded) and does not include multipliers.",
+  "type": "object",
+  "required": ["format", "schema", "id", "name", "createdAt", "updatedAt", "drawings", "drawingFolders", "scales", "groups", "groupFolders", "lines", "zoneCategories", "currentZones", "history"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "quantlibre-project" },
+    "schema": { "const": 8 },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "type": "string" },
+    "autoName": { "type": "boolean", "description": "The name is the app's default (shown in the interface language)." },
+    "folderName": { "type": "string" },
+    "createdAt": { "$ref": "#/$defs/time" },
+    "updatedAt": { "$ref": "#/$defs/time" },
+    "rev": { "type": "integer", "minimum": 0, "description": "Grows with every change." },
+    "drawings": { "type": "array", "items": { "$ref": "#/$defs/drawing" } },
+    "drawingFolders": { "type": "array", "items": { "$ref": "#/$defs/folder" } },
+    "scales": { "type": "array", "items": { "$ref": "#/$defs/sheetScale" } },
+    "scaleRegions": { "type": "array", "items": { "$ref": "#/$defs/scaleRegion" } },
+    "groups": { "type": "array", "items": { "$ref": "#/$defs/group" } },
+    "groupFolders": { "type": "array", "items": { "$ref": "#/$defs/folder" } },
+    "lines": { "type": "array", "items": { "$ref": "#/$defs/line" } },
+    "zoneCategories": { "type": "array", "items": { "$ref": "#/$defs/zoneCategory" } },
+    "currentZones": { "$ref": "#/$defs/idMap" },
+    "views": { "type": "array", "items": { "$ref": "#/$defs/view" } },
+    "releases": { "type": "array", "items": { "$ref": "#/$defs/release" } },
+    "rounding": { "enum": ["integer", "cent", "none"] },
+    "workbook": { "type": "array", "items": { "$ref": "#/$defs/workbookRow" }, "description": "In tree order: every row after its parent." },
+    "variables": { "type": "array", "items": { "$ref": "#/$defs/variable" } },
+    "currency": { "type": "string", "maxLength": 8 },
+    "boqs": { "type": "array", "items": { "$ref": "#/$defs/boq" } },
+    "history": { "type": "array", "items": { "$ref": "#/$defs/historyEntry" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1 },
+    "time": { "type": "string", "description": "ISO 8601" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pt": { "type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
+    "polygon": { "type": "array", "items": { "$ref": "#/$defs/pt" } },
+    "idMap": { "type": "object", "additionalProperties": { "type": "string" } },
+    "kind": { "enum": ["area", "length", "count", "volume"] },
+    "formula": { "type": "string", "maxLength": 500, "description": "An expression: numbers (. or , between digits as decimal), + - * / ^, brackets, min max abs sqrt round roundup rounddown pi, names (variables; in workbook rows qty n perimeter baseArea wallArea planArea heightLength volume), {Group name}." },
+    "folder": {
+      "type": "object",
+      "required": ["id", "name", "createdAt"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/id" }, "name": { "type": "string", "minLength": 1 }, "parentId": { "type": "string" }, "createdAt": { "type": "string" } }
+    },
+    "drawing": {
+      "type": "object",
+      "required": ["id", "name", "fileId", "size", "addedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "description": "File name." },
+        "title": { "type": "string" },
+        "fileId": { "type": "string", "description": "SHA-256 of the current file." },
+        "relPath": { "type": "string" },
+        "lastModified": { "type": "number" },
+        "size": { "type": "number", "minimum": 0 },
+        "addedAt": { "$ref": "#/$defs/time" },
+        "insUnits": { "type": "number" },
+        "role": { "const": "xref" },
+        "folderId": { "type": "string" },
+        "revisions": { "type": "array", "items": { "$ref": "#/$defs/revision" } },
+        "currentRevisionId": { "type": "string" },
+        "zones": { "type": "object", "additionalProperties": { "type": "object", "additionalProperties": false, "properties": { "zoneId": { "type": "string" }, "locked": { "type": "boolean" } } } },
+        "viewportSheets": { "type": "array", "items": { "type": "string" } },
+        "multiplier": { "type": "number", "exclusiveMinimum": 0 },
+        "sheetMultipliers": { "type": "object", "additionalProperties": { "type": "number", "exclusiveMinimum": 0 } }
+      }
+    },
+    "revision": {
+      "type": "object",
+      "required": ["id", "label", "fileId", "name", "size", "addedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "type": "string" },
+        "fileId": { "type": "string" },
+        "name": { "type": "string" },
+        "size": { "type": "number" },
+        "insUnits": { "type": "number" },
+        "addedAt": { "$ref": "#/$defs/time" },
+        "note": { "type": "string" },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "added": { "type": "number" }, "modified": { "type": "number" }, "deleted": { "type": "number" }, "handleMatch": { "type": "number" }, "check": { "type": "number" }, "invalid": { "type": "number" } }
+        }
+      }
+    },
+    "scaleCheck": {
+      "type": "object",
+      "required": ["at", "metresPerUnit", "known", "measured"],
+      "additionalProperties": false,
+      "properties": { "at": { "type": "string" }, "metresPerUnit": { "type": "number" }, "known": { "type": "number" }, "measured": { "type": "number" } }
+    },
+    "sheetScale": {
+      "type": "object",
+      "required": ["drawingId", "layoutId", "metresPerUnit", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "drawingId": { "type": "string" },
+        "layoutId": { "type": "string" },
+        "metresPerUnit": { "type": "number", "exclusiveMinimum": 0 },
+        "source": { "enum": ["insunits", "calibration", "manual"] },
+        "checked": { "$ref": "#/$defs/scaleCheck" }
+      }
+    },
+    "scaleRegion": {
+      "type": "object",
+      "required": ["id", "drawingId", "layoutId", "n", "polygon", "source", "createdAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "drawingId": { "type": "string" },
+        "layoutId": { "type": "string" },
+        "n": { "type": "integer" },
+        "name": { "type": "string" },
+        "polygon": { "$ref": "#/$defs/polygon" },
+        "source": { "enum": ["calibration", "manual", "viewport"] },
+        "metresPerUnit": { "type": "number" },
+        "notToScale": { "type": "boolean" },
+        "viewportId": { "type": "string" },
+        "viewportScale": { "type": "number" },
+        "modelLayoutId": { "type": "string" },
+        "checked": { "$ref": "#/$defs/scaleCheck" },
+        "createdAt": { "$ref": "#/$defs/time" }
+      }
+    },
+    "marker": {
+      "type": "object",
+      "required": ["shape", "size"],
+      "additionalProperties": false,
+      "properties": { "shape": { "enum": ["circle", "square", "triangle", "diamond", "cross", "x", "star", "hexagon"] }, "size": { "type": "number", "minimum": 6, "maximum": 40 } }
+    },
+    "group": {
+      "type": "object",
+      "required": ["id", "name", "kind", "color", "createdAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string" },
+        "kind": { "$ref": "#/$defs/kind" },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "autoName": { "type": "object", "required": ["n"], "additionalProperties": false, "properties": { "n": { "type": "integer", "minimum": 1 } } },
+        "parentId": { "type": "string" },
+        "marker": { "$ref": "#/$defs/marker" },
+        "height": { "type": "number", "description": "Metres." },
+        "width": { "type": "number", "description": "Metres." },
+        "formula": {
+          "type": "object",
+          "required": ["expr"],
+          "additionalProperties": false,
+          "description": "The group's quantity by a formula of what was measured.",
+          "properties": { "expr": { "$ref": "#/$defs/formula" }, "unit": { "type": "string" } }
+        },
+        "createdAt": { "$ref": "#/$defs/time" }
+      }
+    },
+    "objectRef": {
+      "type": "object",
+      "required": ["path", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "array", "items": { "type": "string" }, "description": "Handles from the sheet down through block references." },
+        "type": { "type": "string" },
+        "layer": { "type": "string" },
+        "blockName": { "type": "string" },
+        "viewport": { "type": "string" },
+        "exactBlock": { "type": "boolean" }
+      }
+    },
+    "manual": { "type": "object", "required": ["input"], "additionalProperties": false, "properties": { "input": { "type": "string" } } },
+    "review": { "enum": ["pending", "check", "invalid"] },
+    "reviewReason": { "enum": ["deleted", "modified", "area", "sheet"] },
+    "origin": {
+      "type": "object",
+      "required": ["revisionId", "layoutId", "layoutName", "points", "rawValue", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "revisionId": { "type": "string" },
+        "layoutId": { "type": "string" },
+        "layoutName": { "type": "string" },
+        "points": { "$ref": "#/$defs/polygon" },
+        "rawValue": { "type": "number" },
+        "value": { "type": "number" },
+        "objects": { "type": "array", "items": { "$ref": "#/$defs/objectRef" } },
+        "manual": { "$ref": "#/$defs/manual" },
+        "cutouts": { "type": "array", "items": { "$ref": "#/$defs/polygon" } },
+        "cutArea": { "type": "number" },
+        "review": { "$ref": "#/$defs/review" },
+        "reviewReason": { "$ref": "#/$defs/reviewReason" }
+      }
+    },
+    "line": {
+      "type": "object",
+      "required": ["id", "groupId", "drawingId", "layoutId", "layoutName", "method", "points", "value", "rawValue", "zones", "createdAt"],
+      "additionalProperties": false,
+      "description": "A measurement. Its quantity is value × multiplier × the multipliers of its drawing and sheet; one with `review` is not counted.",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "groupId": { "type": "string" },
+        "drawingId": { "type": "string" },
+        "layoutId": { "type": "string" },
+        "layoutName": { "type": "string" },
+        "method": { "enum": ["points", "object", "count", "count-same", "manual"] },
+        "points": { "$ref": "#/$defs/polygon" },
+        "value": { "type": "number", "description": "Exact, in project units (m, m², m³, pcs)." },
+        "rawValue": { "type": "number", "description": "In drawing units, before the scale." },
+        "objects": { "type": "array", "items": { "$ref": "#/$defs/objectRef" } },
+        "zones": { "$ref": "#/$defs/idMap", "description": "Zone category id → zone id." },
+        "note": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/time" },
+        "revisionId": { "type": "string" },
+        "review": { "$ref": "#/$defs/review" },
+        "reviewReason": { "$ref": "#/$defs/reviewReason" },
+        "origin": { "$ref": "#/$defs/origin" },
+        "scaleRegionId": { "type": "string" },
+        "takenScale": {
+          "type": "object",
+          "required": ["metresPerUnit", "at"],
+          "additionalProperties": false,
+          "properties": { "metresPerUnit": { "type": "number" }, "regionId": { "type": "string" }, "at": { "type": "string" } }
+        },
+        "manual": { "$ref": "#/$defs/manual" },
+        "multiplier": { "type": "number", "exclusiveMinimum": 0 },
+        "cutouts": { "type": "array", "items": { "$ref": "#/$defs/polygon" } },
+        "cutArea": { "type": "number" },
+        "height": { "type": "number" },
+        "width": { "type": "number" },
+        "author": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      }
+    },
+    "zoneCategory": {
+      "type": "object",
+      "required": ["id", "name", "zones"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string" },
+        "builtin": { "enum": ["floor", "room"] },
+        "required": { "type": "boolean" },
+        "zones": { "type": "array", "items": { "type": "object", "required": ["id", "name"], "additionalProperties": false, "properties": { "id": { "$ref": "#/$defs/id" }, "name": { "type": "string" } } } }
+      }
+    },
+    "view": {
+      "type": "object",
+      "required": ["id", "name", "drawingId", "layoutId", "box", "createdAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string" },
+        "drawingId": { "type": "string" },
+        "layoutId": { "type": "string" },
+        "box": { "type": "object", "required": ["minX", "minY", "maxX", "maxY"], "additionalProperties": false, "properties": { "minX": { "type": "number" }, "minY": { "type": "number" }, "maxX": { "type": "number" }, "maxY": { "type": "number" } } },
+        "hiddenLayers": { "type": "array", "items": { "type": "string" } },
+        "rotation": { "type": "number" },
+        "createdAt": { "$ref": "#/$defs/time" }
+      }
+    },
+    "release": {
+      "type": "object",
+      "required": ["id", "label", "createdAt", "totals"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/time" },
+        "totals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["groupId", "name", "kind", "value", "pending"],
+            "additionalProperties": false,
+            "properties": { "groupId": { "type": "string" }, "name": { "type": "string" }, "kind": { "$ref": "#/$defs/kind" }, "value": { "type": "number" }, "pending": { "type": "number" } }
+          }
+        }
+      }
+    },
+    "workbookRow": {
+      "type": "object",
+      "required": ["id", "description"],
+      "additionalProperties": false,
+      "description": "A row with sub-rows is a heading (its amount is theirs); an item's quantity is its formula, else the sum of its groups through the zone filter; amount = quantity × rate.",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "parentId": { "type": "string" },
+        "code": { "type": "string" },
+        "description": { "type": "string", "maxLength": 2000, "description": "May have several lines (\\n between them)." },
+        "unit": { "type": "string" },
+        "groupIds": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "zones": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "description": "Zone category id → zone ids (\"\" — measurements without a zone); none for a category — all of it." },
+        "qty": { "$ref": "#/$defs/formula" },
+        "rate": { "$ref": "#/$defs/formula" },
+        "note": { "type": "string" }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "required": ["id", "name", "expr"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "maxLength": 40, "description": "Letters, digits and _, starting with a letter; unique, case ignored." },
+        "expr": { "$ref": "#/$defs/formula" },
+        "unit": { "type": "string" },
+        "note": { "type": "string" }
+      }
+    },
+    "boq": {
+      "type": "object",
+      "required": ["id", "name", "fileId", "size", "addedAt", "sheet", "qtyCol", "links"],
+      "additionalProperties": false,
+      "description": "A bill of quantities from Excel kept with the project (its file by SHA-256) and filled from it.",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string" },
+        "fileId": { "$ref": "#/$defs/sha256" },
+        "size": { "type": "number" },
+        "addedAt": { "$ref": "#/$defs/time" },
+        "sheet": { "type": "string" },
+        "codeCol": { "$ref": "#/$defs/column" },
+        "descCol": { "$ref": "#/$defs/column" },
+        "qtyCol": { "$ref": "#/$defs/column" },
+        "rateCol": { "$ref": "#/$defs/column" },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["row"],
+            "additionalProperties": false,
+            "properties": { "row": { "type": "integer", "minimum": 1 }, "rowId": { "type": "string" }, "groupId": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "column": { "type": "string", "pattern": "^[A-Z]{1,3}$" },
+    "historyEntry": { "type": "object", "required": ["at", "action"], "additionalProperties": false, "properties": { "at": { "type": "string" }, "action": { "type": "string" } } }
+  }
+}

@@ -1,0 +1,1865 @@
+// CadEngine implementation on top of mlightcad (cad-simple-viewer + data-model, MIT).
+// All knowledge of the mlightcad API is confined to this folder.
+import {
+  acapNotificationCenter,
+  AcApDocManager,
+  AcApRasterImageConvertor,
+  AcApFontUtil,
+  AcApI18n,
+  AcApLayerService,
+  AcApSettingManager,
+  AcEdOpenMode,
+  AcEdViewMode,
+  AcEdPreviewJig,
+  AcEdPromptPointOptions,
+  AcEdPromptStatus,
+  type AcTrView2d,
+  eventBus
+} from '@mlightcad/cad-simple-viewer'
+import {
+  AcDb2dPolyline,
+  AcDb3PointAngularDimension,
+  AcDbAlignedDimension,
+  AcDbArc,
+  AcDbBlockReference,
+  AcDbCircle,
+  AcDbDimension,
+  AcDbDynBlockReference,
+  acdbIsAnonymousUserBlockName,
+  AcDbRotatedDimension,
+  type AcDbDatabase,
+  type AcDbEntity,
+  AcDbHatch,
+  acdbHostApplicationServices,
+  AcDbLine,
+  AcDbOsnapMode,
+  acdbOsnapModesToMask,
+  AcDbPolyline,
+  AcDbViewport,
+  AcGeBox2d,
+  AcGePoint3d,
+  type AcDbProgressdEventArgs
+} from '@mlightcad/data-model'
+
+import { type Affine, apply, compose, fromMatrix4, IDENTITY } from '../../core/affine'
+import { arcAnglesThrough, arcSweep, type Box, type BulgeVertex, circlePoints, normAngle, pointInPolygon, similarityOf, pointSegmentDistance, polygonArea, tessellateBulgePolyline } from '../../core/geometry'
+import type { Pt } from '../../core/model'
+import type {
+  BlockCountOptions,
+  BlockCountResult,
+  CadEngine,
+  CadEngineInfo,
+  CadEvent,
+  CadFont,
+  CadFontChoice,
+  CadGeometry,
+  ObjectGeometry,
+  CadLayer,
+  CadLayout,
+  EngineNotice,
+  EngineSnapshot,
+  GetPointOptions,
+  LineworkPart,
+  OpenedDrawing,
+  OpenProgress,
+  PickedObject,
+  PickOptions,
+  PointResult,
+  SheetViewport,
+  SnapMode,
+  SnapResult,
+  XrefAttachResult,
+  XrefFileSource
+} from '../engine'
+import { registerDwgParser } from './parsers'
+import { cacheInfo, clearParsed } from './parseCache'
+import { drawingDigest, paperViewport } from './digest'
+import type { DrawingDigest } from '../../core/revisions'
+import { chooseSnap, intersectionsNear, type SnapGeom, type SnapKind, type SnapPoint, snapPointsFrom, snapPointsOf } from '../../core/snap'
+import { bindXref, bindXrefInto, listXrefs, readSecondaryDatabase } from './xref'
+import { fontKey, spelledFontMapping } from '../fontNames'
+
+export interface MlightcadOptions {
+  /** Where the worker bundles are served (same origin). */
+  workersUrl: string
+  /** Fonts / templates repository. Fonts are only downloaded; drawings are never uploaded. */
+  assetsBaseUrl: string
+  /** Build the drawing geometry in web workers instead of the main thread. */
+  drawInWorkers?: boolean
+  /** Convert entities in portions: the page stays responsive, the view can move while the rest is drawn. */
+  progressive?: boolean
+}
+
+const MAX_NESTING = 16
+/** Objects examined for snap points around the cursor. */
+const MAX_SNAP_OBJECTS = 30
+
+const SNAP_TO_ACDB: Record<SnapMode, AcDbOsnapMode> = {
+  end: AcDbOsnapMode.EndPoint,
+  mid: AcDbOsnapMode.MidPoint,
+  center: AcDbOsnapMode.Center,
+  quadrant: AcDbOsnapMode.Quadrant,
+  intersection: AcDbOsnapMode.Intersection,
+  nearest: AcDbOsnapMode.Nearest,
+  perpendicular: AcDbOsnapMode.Perpendicular,
+  tangent: AcDbOsnapMode.Tangent,
+  insertion: AcDbOsnapMode.Insertion
+}
+/** External references inside external references are loaded this deep. */
+const MAX_XREF_DEPTH = 8
+const MAX_OUTLINES = 5000
+const MAX_PICK_CHILDREN = 40
+/** How often the engine checks whether a just opened drawing is ready to be framed (`AcEdConditionWaiter`). */
+const OPEN_FIT_POLL_MS = 300
+/** Parts of one object drawn as its highlight (a block with thousands of lines is cut). */
+const MAX_OBJECT_PARTS = 2000
+/** Options offered by Tab under one cursor position. */
+const MAX_PICK_OPTIONS = 24
+
+/** An object under the cursor, see collectCandidates(). */
+interface Candidate {
+  ent: AcDbEntity
+  chain: ChainLink[]
+  leaf?: AcDbEntity
+  /** Pick point / leaf centre in the coordinates of the hit (model space through a viewport). */
+  at: Pt
+  local: Pt
+  map?: (q: Pt) => Pt
+  /** The viewport the object was picked through (paper sheets). */
+  viewportId?: string
+}
+
+interface ChainLink {
+  ref: AcDbBlockReference
+  /** Maps coordinates of the referenced block definition to the space of the top-level hit. */
+  xf: Affine
+}
+
+class PointJig extends AcEdPreviewJig<AcGePoint3d> {
+  constructor(
+    view: AcTrView2d,
+    private readonly cb: (p: Pt) => void
+  ) {
+    super(view)
+  }
+  override get entity() {
+    return null
+  }
+  update(p: AcGePoint3d): void {
+    this.cb({ x: p.x, y: p.y })
+  }
+}
+
+function kindOf(v: string | undefined): 'shx' | 'ttf' | undefined {
+  if (!v) return undefined
+  if (v === 'shx' || /\.shx$/i.test(v)) return 'shx'
+  if (v === 'mesh' || /\.(ttf|ttc|otf|woff2?)$/i.test(v)) return 'ttf'
+  return undefined
+}
+
+/** Engine progress event → the app's stage: file fetch, DWG parse, conversion of tables / blocks / entities, scene. */
+function progressOf(e: AcDbProgressdEventArgs): OpenProgress {
+  const percent = Number.isFinite(e.percentage) ? Math.max(0, Math.min(100, e.percentage)) : undefined
+  if (e.stage === 'FETCH_FILE') return { stage: e.subStageStatus === 'END' && percent === 100 ? 'render' : 'read', percent }
+  switch (e.subStage) {
+    case undefined:
+    case 'START':
+    case 'PARSE':
+      return { stage: 'parse', percent }
+    case 'END':
+      return { stage: 'render', percent }
+    default:
+      return { stage: 'convert', percent }
+  }
+}
+
+export class MlightcadEngine implements CadEngine {
+  readonly info: CadEngineInfo = {
+    name: 'mlightcad cad-simple-viewer',
+    version: '1.7.8',
+    licenses: [
+      { component: '@mlightcad/cad-simple-viewer, three-renderer, data-model', license: 'MIT' },
+      { component: '@mlightcad/libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
+      { component: 'three.js', license: 'MIT' }
+    ],
+    formats: ['dwg', 'dxf']
+  }
+
+  private mgr!: AcApDocManager
+  private listeners = new Map<CadEvent, Set<(a?: unknown) => void>>()
+  private _isOpen = false
+  /** Operations that use the documents or the global working database run one after another. */
+  private queue: Promise<unknown> = Promise.resolve()
+
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn)
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+  /** Closing the previous drawing: its layout switches are not the app's business. */
+  private closing = false
+  /** Block definition → does it (transitively) contain the target definition; per target. */
+  private reachCache?: { db: AcDbDatabase; map: Map<string, Map<string, boolean>> }
+  /** Dimension block name → dimension; rebuilt for each drawing and after loading an xref. */
+  private dimIndex?: { db: AcDbDatabase; map: Map<string, AcDbDimension> }
+
+  constructor(private readonly opts: MlightcadOptions) {}
+
+  async init(container: HTMLElement): Promise<void> {
+    registerDwgParser(`${this.opts.workersUrl}libredwg-parser-worker.js`)
+    // Our own UI replaces the viewer chrome.
+    AcApSettingManager.instance.apply(
+      {
+        isShowCommandLine: false,
+        isShowToolbar: false,
+        isShowShortCutToolbar: false,
+        isShowRibbon: false,
+        isShowCoordinate: false,
+        isShowEntityInfo: false,
+        isShowStats: false,
+        isShowLanguageSelector: false,
+        hideTouchPointTutorial: true
+      } as never,
+      { persist: false }
+    )
+    const mgr = AcApDocManager.createInstance({
+      container,
+      autoResize: true,
+      baseUrl: this.opts.assetsBaseUrl,
+      useMainThreadDraw: !this.opts.drawInWorkers,
+      builtinOpenFileDialog: false,
+      webworkerFileUrls: {
+        mtextRender: `${this.opts.workersUrl}mtext-renderer-worker.js`,
+        dwgParser: `${this.opts.workersUrl}libredwg-parser-worker.js`
+      }
+    })
+    if (!mgr) throw new Error('mlightcad: viewer could not be created')
+    this.mgr = mgr
+    const view = this.view
+    // The engine's own hover highlight (after a ~0.5 s pause) and click selection: we pick and
+    // highlight objects ourselves (pickAt + overlay), so they only show stray green highlights.
+    view.entitySelectionEnabled = false
+    view.events.viewChanged.addEventListener(() => this.emit('viewChanged'))
+    view.events.mouseMove.addEventListener(a => this.emit('cursor', { x: a.x, y: a.y }))
+    // fonts: missing ones found while drawing, fonts loaded or added
+    for (const ev of ['missed-data-changed', 'fonts-not-found', 'fonts-not-loaded'] as const) eventBus.on(ev, () => this.emit('fontsChanged'))
+    // a missing font in a spelling not seen before ("Arial Black" after "arial black"): give it the replacement
+    eventBus.on('font-not-found', (a: { fontName?: string }) => {
+      this.hideFontWarnings()
+      this.emit('fontsChanged')
+      const name = a?.fontName
+      if (!name || this.fontSpellings.has(name)) return
+      this.fontSpellings.add(name)
+      if (Object.prototype.hasOwnProperty.call(this.fontMap, fontKey(name))) this.scheduleFontMapping()
+    })
+    eventBus.on('fonts-not-found', () => this.hideFontWarnings())
+    try {
+      acapNotificationCenter().subscribe?.(() => this.hideFontWarnings())
+    } catch {
+      /* no centre: nothing to hide */
+    }
+    acdbHostApplicationServices().layoutManager.events.layoutSwitched.addEventListener(() => {
+      if (this.closing) return
+      this.turnView()
+      this.emit('layoutChanged')
+      this.emit('viewChanged')
+    })
+  }
+
+  private get view(): AcTrView2d {
+    return this.mgr.curView
+  }
+  private get db(): AcDbDatabase {
+    return this.mgr.curDocument.database
+  }
+  get isOpen(): boolean {
+    return this._isOpen
+  }
+
+  setUiLocale(locale: string): void {
+    try {
+      AcApI18n.setCurrentLocale(locale as never)
+    } catch {
+      /* locale not provided by the engine: keep its current one */
+    }
+  }
+
+  /** Our messages in the engine's notification centre, by key. */
+  private notices = new Map<string, { id: string; text: string; doc: unknown }>()
+  /** Replacements by font key, as the app chose them. */
+  private fontMap: Record<string, string> = {}
+  /** Every spelling of a font name met in this session; it only grows, so the engine's table does not flip back and forth. */
+  private fontSpellings = new Set<string>()
+  /** The table last given to the engine (JSON), to redraw only when it changes. */
+  private appliedFontMapping = ''
+  private fontMappingTimer?: ReturnType<typeof setTimeout>
+
+  /**
+   * The engine posts a "Font Not Found" warning per font and per spelling; the app reports missing fonts
+   * in one message of its own (`notify`). Errors (a font that failed to download) stay.
+   */
+  private hideFontWarnings(): void {
+    if (this.fontWarningsQueued) return
+    this.fontWarningsQueued = true
+    // after the engine's own listener has added its message, and outside the centre's change loop
+    queueMicrotask(() => {
+      this.fontWarningsQueued = false
+      try {
+        acapNotificationCenter().removeWhere(x => x.source === 'font-missed' && x.type === 'warning')
+      } catch {
+        /* no centre */
+      }
+    })
+  }
+  private fontWarningsQueued = false
+
+  notify(n: EngineNotice): void {
+    try {
+      const center = acapNotificationCenter()
+      const doc = this.mgr.curDocument
+      const text = JSON.stringify([n.kind, n.title, n.message ?? '', (n.actions ?? []).map(a => a.label)])
+      const had = n.key ? this.notices.get(n.key) : undefined
+      // the same message for the same document: still shown, or dismissed by the user — not again
+      if (had && had.text === text && had.doc === doc) return
+      if (had && center.notifications.some(x => x.id === had.id)) center.remove(had.id)
+      const id = center.add({
+        type: n.kind,
+        title: n.title,
+        message: n.message,
+        persistent: true,
+        actions: n.actions?.map(x => ({ label: x.label, action: x.run, primary: x.primary }))
+      })
+      if (n.key && id) this.notices.set(n.key, { id, text, doc })
+    } catch (e) {
+      console.warn('notification', e)
+    }
+  }
+
+  dismissNotification(key: string): void {
+    const had = this.notices.get(key)
+    if (!had) return
+    this.notices.delete(key)
+    try {
+      acapNotificationCenter().remove(had.id)
+    } catch {
+      /* gone with its document */
+    }
+  }
+
+  on(ev: CadEvent, cb: (arg?: unknown) => void): () => void {
+    let s = this.listeners.get(ev)
+    if (!s) this.listeners.set(ev, (s = new Set()))
+    s.add(cb)
+    return () => s!.delete(cb)
+  }
+  private emit(ev: CadEvent, arg?: unknown) {
+    this.listeners.get(ev)?.forEach(cb => cb(arg))
+  }
+
+  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void): Promise<OpenedDrawing> {
+    this.cancelInput()
+    return this.exclusive(() => this.openNow(fileName, data, onProgress))
+  }
+
+  private async openNow(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void): Promise<OpenedDrawing> {
+    this.missedSeen.clear() // fonts of the previous drawing
+    this.turns.clear() // a new drawing is shown unrotated
+    this.pendingNested.clear() // nested references waiting for a file belong to the previous drawing
+    // One drawing at a time: otherwise every open adds a document session that stays in memory, and
+    // right after the open the current document may still be another one (layouts of an empty template).
+    this.closing = true
+    try {
+      for (const d of [...this.mgr.documents]) await this.mgr.closeDocument(d)
+    } finally {
+      this.closing = false
+    }
+    this._isOpen = false
+    // progress of this open: the engine's own overlay is hidden by the app's CSS, its events drive the app's bar
+    const onEvent = (e: AcDbProgressdEventArgs) => onProgress?.(progressOf(e))
+    if (onProgress) eventBus.on('open-file-progress', onEvent)
+    // The engine may transfer the buffer to a worker: give it a copy, keep ours intact.
+    let ok: boolean
+    try {
+      ok = await this.mgr.openDocument(fileName, data.slice(0), { mode: AcEdOpenMode.Review, progressiveRendering: !!this.opts.progressive })
+    } finally {
+      if (onProgress) eventBus.off('open-file-progress', onEvent)
+    }
+    if (!ok) throw new Error(`mlightcad: cannot open ${fileName}`)
+    this._isOpen = true
+    void this.trackOpenFit()
+    this.emit('contentChanged')
+    const layouts = this.layouts()
+    const missingXrefs = listXrefs(this.db)
+      .filter(x => !x.resolved)
+      .map(x => ({ name: x.blockName, path: x.pathName }))
+    return { insUnits: this.db.insunits ?? 0, layouts, activeLayoutId: this.activeLayoutId(), missingXrefs }
+  }
+
+  /**
+   * After open the engine frames the whole drawing by itself once its objects are converted
+   * (`zoomToFitDrawing`, polled every 300 ms) — and would undo a view the app set meanwhile (zoom to a
+   * measurement, a kept view). That view is applied again once the engine's framing is done.
+   */
+  private openFit?: { pending?: { box: Box; margin: number } }
+  private async trackOpenFit(): Promise<void> {
+    const st: { pending?: { box: Box; margin: number } } = {}
+    this.openFit = st
+    try {
+      await this.view.waitUntilIdle(30000)
+    } catch {
+      /* the view went away */
+    }
+    await new Promise(r => setTimeout(r, OPEN_FIT_POLL_MS + 100))
+    if (this.openFit !== st) return // another drawing opened meanwhile
+    this.openFit = undefined
+    if (!st.pending || !this._isOpen) return
+    this.zoomBox(st.pending.box, st.pending.margin)
+    this.emit('viewChanged')
+  }
+
+  // ------------------------------------------------------------------ xrefs
+  attachXref(name: string, fileName: string, data: ArrayBuffer, nested?: XrefFileSource): Promise<XrefAttachResult> {
+    return this.exclusive(() => this.attachXrefNow(name, fileName, data, nested))
+  }
+
+  /**
+   * Nested references whose file was missing when their outer reference was loaded: their (empty) block in the
+   * open drawing and the outer reference whose inserts show it, by the nested reference's name (lower case).
+   */
+  private pendingNested = new Map<string, { hostBlock: string; outer: string; path: string }[]>()
+
+  private async attachXrefNow(name: string, fileName: string, data: ArrayBuffer, nested?: XrefFileSource): Promise<XrefAttachResult> {
+    const target = this.db.tables.blockTable.getAt(name)
+    const waiting = this.pendingNested.get(name.toLowerCase())
+    // a nested reference whose file has come: bound into the blocks that wait for it
+    if (!target && waiting?.length) {
+      const src = await readSecondaryDatabase(fileName, data)
+      const outer = waiting[0].outer
+      const sources = await this.readNested(src, nested, [name.toLowerCase()], 1, `${name}|`, outer)
+      let entities = 0
+      let failed = 0
+      for (const w of waiting) {
+        const btr = this.db.tables.blockTable.getAt(w.hostBlock)
+        if (!btr || [...btr.newIterator()].length) continue
+        const res = bindXrefInto(this.db, btr, `${name}|`, src, sources.get)
+        entities += res.entities
+        failed += res.failed
+      }
+      this.pendingNested.delete(name.toLowerCase())
+      this.noteMissingNested(sources.missing)
+      this.afterXref([...new Set(waiting.map(w => w.outer))])
+      return { entities, failed, nestedLoaded: sources.loaded, nestedMissing: sources.missing.map(m => ({ name: m.name, path: m.path })), nestedTooDeep: sources.tooDeep }
+    }
+    // loaded already (two requests for the same xref): binding again would double its contents
+    if (target && [...target.newIterator()].length) return { entities: 0, failed: 0 }
+    const src = await readSecondaryDatabase(fileName, data)
+    const sources = await this.readNested(src, nested, [name.toLowerCase()], 1, `${name}|`, name)
+    const res = bindXref(this.db, name, src, sources.get)
+    this.noteMissingNested(sources.missing)
+    this.afterXref([name])
+    return { entities: res.entities, failed: res.failed, nestedLoaded: sources.loaded, nestedMissing: sources.missing.map(m => ({ name: m.name, path: m.path })), nestedTooDeep: sources.tooDeep }
+  }
+
+  /** Caches and graphics after blocks got contents. */
+  private afterXref(outer: string[]): void {
+    resetExtentsCache()
+    this.dimIndex = undefined
+    this.reachCache = undefined
+    for (const n of outer) this.redrawInsertsOf(n)
+    this.emit('contentChanged')
+  }
+
+  private noteMissingNested(list: { name: string; path: string; hostBlock?: string; outer?: string }[]): void {
+    for (const m of list) {
+      if (!m.hostBlock || !m.outer) continue
+      const key = m.name.toLowerCase()
+      const arr = this.pendingNested.get(key) ?? []
+      if (!arr.some(x => x.hostBlock === m.hostBlock)) arr.push({ hostBlock: m.hostBlock, outer: m.outer, path: m.path })
+      this.pendingNested.set(key, arr)
+    }
+  }
+
+  /**
+   * The files of the references inside an xref file (and inside those, `MAX_XREF_DEPTH` deep), read aside.
+   * `get` gives the database of a nested reference by name; `missing` — the ones whose file was not found;
+   * `tooDeep` — the ones deeper than that (not looked for). A reference to a file already on the way in (a
+   * cycle) is left out.
+   */
+  private async readNested(
+    src: AcDbDatabase,
+    nested: XrefFileSource | undefined,
+    chain: string[],
+    depth: number,
+    prefix: string,
+    outer: string
+  ): Promise<{ get: (name: string) => AcDbDatabase | undefined; loaded: string[]; missing: { name: string; path: string; hostBlock: string; outer: string }[]; tooDeep: string[] }> {
+    const dbs = new Map<string, AcDbDatabase>()
+    const loaded: string[] = []
+    const tooDeep: string[] = []
+    const missing: { name: string; path: string; hostBlock: string; outer: string }[] = []
+    // `pre` — the prefix the blocks of `db` get in the open drawing (where a missing one's empty block is)
+    const visit = async (db: AcDbDatabase, path: string[], d: number, pre: string) => {
+      for (const x of listXrefs(db)) {
+        const key = x.blockName.toLowerCase()
+        if (path.includes(key)) continue
+        if (dbs.has(key)) continue
+        if (d > MAX_XREF_DEPTH) {
+          if (!tooDeep.includes(x.blockName)) tooDeep.push(x.blockName)
+          continue
+        }
+        const file = nested ? await nested(x.blockName, x.pathName).catch(() => undefined) : undefined
+        if (!file) {
+          missing.push({ name: x.blockName, path: x.pathName, hostBlock: pre + x.blockName, outer })
+          continue
+        }
+        try {
+          const ndb = await readSecondaryDatabase(file.fileName, file.data)
+          dbs.set(key, ndb)
+          loaded.push(x.blockName)
+          await visit(ndb, [...path, key], d + 1, `${x.blockName}|`)
+        } catch {
+          missing.push({ name: x.blockName, path: x.pathName, hostBlock: pre + x.blockName, outer })
+        }
+      }
+    }
+    await visit(src, chain, depth, prefix)
+    return { get: n => dbs.get(n.toLowerCase()), loaded, missing, tooDeep }
+  }
+
+  /** INSERTs were converted while their block was empty: rebuild their graphics. */
+  private redrawInsertsOf(blockName: string): void {
+    const view = this.view
+    const inserts: AcDbEntity[] = []
+    for (const l of this.layouts()) {
+      const btr = this.db.tables.blockTable.getIdAt(l.id)
+      if (!btr) continue
+      for (const e of btr.newIterator()) if (e instanceof AcDbBlockReference && e.blockName === blockName) inserts.push(e)
+    }
+    if (inserts.length) view.updateEntity(inserts)
+    this.emit('viewChanged')
+  }
+
+  digest(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void): Promise<DrawingDigest> {
+    return this.exclusive(async () => {
+      const db = file ? await readSecondaryDatabase(file.name, file.data) : this.db
+      return drawingDigest(db, e => this.geometryOf(e), onProgress)
+    })
+  }
+
+  cacheInfo(): Promise<{ count: number; bytes: number }> {
+    return cacheInfo()
+  }
+  clearCache(): Promise<void> {
+    return clearParsed()
+  }
+
+  // ------------------------------------------------------------------ fonts
+  /**
+   * Missing fonts met since the drawing was opened (spelling → most texts seen). A redraw clears the
+   * engine's own counts and fills them again while it draws; a font missing once stays missing until it
+   * is loaded, so the list (and the app's message about it) does not flicker with redraws.
+   */
+  private missedSeen = new Map<string, number>()
+
+  fonts(): CadFont[] {
+    if (!this._isOpen) return []
+    const catalog = this.mgr.avaiableFonts ?? []
+    const infoOf = (n: string) => catalog.find(f => f.name.some(x => fontKey(x) === n))
+    // font file names of the text styles keep their extension: SHX or TrueType
+    const styleRaw = new Map<string, string>()
+    for (const st of this.db.tables.textStyleTable.newIterator()) {
+      const ext = (st as unknown as { extendedFont?: string }).extendedFont
+      for (const raw of [st.fileName, st.bigFontFileName, ext]) {
+        const name = fontKey(raw)
+        if (raw && name && !styleRaw.has(name)) styleRaw.set(name, raw)
+      }
+    }
+    const kind = (name: string, raw?: string) => kindOf(AcApFontUtil.getFontType(name) ?? infoOf(name)?.type ?? styleRaw.get(name) ?? raw)
+    const out = new Map<string, CadFont>()
+    for (const [raw, uses] of Object.entries(this.view.missedData.fonts ?? {}))
+      this.missedSeen.set(raw, Math.max(uses, this.missedSeen.get(raw) ?? 0))
+    for (const [raw, uses] of this.missedSeen) {
+      const name = fontKey(raw)
+      if (!name || AcApFontUtil.isFontLoaded(name)) continue
+      // one row for all spellings of a font ("Arial Black", "arial black")
+      const prev = out.get(name)
+      if (prev) {
+        prev.uses = (prev.uses ?? 0) + uses
+        continue
+      }
+      // Never ask the engine (`getReplacementFontName` records one more use per call, so counts and the
+      // notice text would change on every refresh): without our replacement the engine's fallback draws it.
+      const replacement = Object.prototype.hasOwnProperty.call(this.fontMap, name) ? this.fontMap[name] : undefined
+      out.set(name, { name, status: 'missing', replacement, uses, kind: kind(name, raw) })
+    }
+    for (const [name, raw] of styleRaw) {
+      if (out.has(name)) continue
+      const info = infoOf(name)
+      const loaded = AcApFontUtil.isFontLoaded(name)
+      out.set(name, {
+        name,
+        status: loaded ? 'loaded' : 'waiting',
+        kind: kind(name, raw),
+        source: info ? (info.source === 'cache' ? 'browser' : 'repository') : loaded ? 'browser' : undefined
+      })
+    }
+    return [...out.values()].sort((a, b) => Number(b.status === 'missing') - Number(a.status === 'missing') || a.name.localeCompare(b.name))
+  }
+
+  /**
+   * Load every font of the drawing that the repository (or this browser) has: on open the engine
+   * loads fonts lazily and draws the ones not ready yet with its fallback. Redraws when any loaded.
+   */
+  async prepareFonts(): Promise<number> {
+    if (!this._isOpen) return 0
+    // Spellings of this drawing's styles get the session's replacements now: a drawing opened after
+    // another one would otherwise learn them only from missing-font events — one more full redraw.
+    const mappingChanged = await this.applyFontMapping(false)
+    const catalog = await this.mgr.getAvaiableFonts().catch(() => [])
+    const known = new Set(catalog.flatMap(f => f.name.map(fontKey)))
+    const wanted = this.fonts()
+      .filter(f => f.status !== 'loaded' && known.has(f.name))
+      .map(f => f.name)
+    if (wanted.length) await this.mgr.loadFonts(wanted).catch(() => undefined)
+    if (!wanted.length && !mappingChanged) return 0
+    if (this._isOpen) this.mgr.regen()
+    this.emit('fontsChanged')
+    return wanted.length
+  }
+
+  async fontCatalog(): Promise<CadFontChoice[]> {
+    const list = await this.mgr.getAvaiableFonts().catch(() => [])
+    const seen = new Set<string>()
+    const out: CadFontChoice[] = []
+    for (const f of list) {
+      const name = fontKey(f.name[0] ?? f.file)
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      out.push({ name, kind: kindOf(f.type), source: f.source === 'cache' ? 'browser' : 'repository' })
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  async addFonts(files: File[], aliases?: string[]): Promise<{ file: string; ok: boolean }[]> {
+    const out: { file: string; ok: boolean }[] = []
+    for (const f of files) {
+      try {
+        const st = await AcApFontUtil.cacheFont(f, f.name, aliases)
+        out.push({ file: f.name, ok: st.status === 'Success' })
+      } catch {
+        out.push({ file: f.name, ok: false })
+      }
+    }
+    if (this._isOpen) this.mgr.regen()
+    this.emit('fontsChanged')
+    return out
+  }
+
+  setFontReplacements(map: Record<string, string>): void {
+    this.fontMap = { ...map }
+    void this.applyFontMapping()
+  }
+
+  private scheduleFontMapping(): void {
+    // spellings arrive one by one while the drawing is drawn: one redraw for all of them
+    if (this.fontMappingTimer) clearTimeout(this.fontMappingTimer)
+    this.fontMappingTimer = setTimeout(() => {
+      this.fontMappingTimer = undefined
+      if (this._isOpen) void this.applyFontMapping()
+    }, 200)
+  }
+
+  /**
+   * Give the engine the replacements for every spelling of the fonts. When the table changed, the
+   * replacement fonts are loaded and (with `redraw`) the drawing is redrawn. Resolves to whether it changed.
+   */
+  private applyFontMapping(redraw = true): Promise<boolean> {
+    for (const raw of Object.keys(this.view.missedData.fonts ?? {})) this.fontSpellings.add(raw)
+    for (const st of this.db.tables.textStyleTable.newIterator()) {
+      const ext = (st as unknown as { extendedFont?: string }).extendedFont
+      for (const raw of [st.fileName, st.bigFontFileName, ext]) if (raw) this.fontSpellings.add(raw)
+    }
+    const map = spelledFontMapping(this.fontMap, this.fontSpellings)
+    const json = JSON.stringify(Object.entries(map).sort())
+    if (json === this.appliedFontMapping) return Promise.resolve(false)
+    this.appliedFontMapping = json
+    // the settings feed new views; the view's renderer (font manager) takes the mapping now
+    AcApSettingManager.instance.apply({ fontMapping: map } as never, { persist: false })
+    this.view.renderer.setFontMapping(map)
+    // the replacement fonts must be loaded before the texts are redrawn with them
+    const targets = [...new Set(Object.values(map))].filter(n => !AcApFontUtil.isFontLoaded(n))
+    return (targets.length ? this.mgr.loadFonts(targets).catch(() => undefined) : Promise.resolve()).then(() => {
+      if (redraw) {
+        if (this._isOpen) this.mgr.regen()
+        this.emit('fontsChanged')
+      }
+      return true
+    })
+  }
+
+  // ------------------------------------------------------------------ layers and view
+  layers(): CadLayer[] {
+    const out: CadLayer[] = []
+    for (const l of this.db.tables.layerTable.newIterator()) {
+      const bar = l.name.indexOf('|')
+      let color: string | undefined
+      try {
+        color = (l.color as unknown as { cssColor?: string })?.cssColor
+      } catch {
+        /* no colour */
+      }
+      out.push({ name: l.name, visible: !l.isOff && !l.isFrozen, color, xref: bar > 0 ? l.name.slice(0, bar) : undefined })
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  setLayerVisible(name: string, visible: boolean): void {
+    const svc = new AcApLayerService(this.db)
+    svc.setLayerOn(name, visible)
+    if (visible) {
+      const l = this.db.tables.layerTable.getAt(name)
+      if (l?.isFrozen) svc.setLayerFrozen(name, false)
+    }
+    this.emit('viewChanged')
+  }
+
+  setNavMode(mode: 'select' | 'pan'): void {
+    this.view.mode = mode === 'pan' ? AcEdViewMode.PAN : AcEdViewMode.SELECTION
+  }
+
+  setSnapModes(modes: SnapMode[]): void {
+    const mask = acdbOsnapModesToMask(modes.map(m => SNAP_TO_ACDB[m]))
+    AcApSettingManager.instance.apply({ osnapModes: mask } as never, { persist: false })
+  }
+
+  snapAt(p: Pt, modes: readonly SnapMode[], radiusPx = 10, base?: Pt): SnapResult | null {
+    // perpendicular and tangent are measured from the last point: without one there is none
+    const kinds = new Set<SnapKind>(modes.filter(m => base || (m !== 'perpendicular' && m !== 'tangent')) as SnapKind[])
+    if (!kinds.size) return null
+    const tol = radiusPx * this.worldPerPixel()
+    const cands = this.collectCandidates(p, radiusPx, false).slice(0, MAX_SNAP_OBJECTS)
+    const points: SnapPoint[] = []
+    const geoms: SnapGeom[] = []
+    const seen = new Set<string>()
+    for (const c of cands) {
+      const key = [...c.chain.map(l => l.ref.objectId), c.leaf?.objectId ?? ''].join('/')
+      if (seen.has(key)) continue
+      seen.add(key)
+      // insertion point of the innermost block holding the object
+      if (kinds.has('insertion') && c.chain.length) {
+        const i = c.chain.length - 1
+        const parentXf = i > 0 ? c.chain[i - 1].xf : IDENTITY
+        const ins = apply(parentXf, c.chain[i].ref.position)
+        points.push({ kind: 'insertion', p: c.map ? c.map(ins) : ins })
+      }
+      if (!c.leaf || c.leaf instanceof AcDbBlockReference) continue
+      const xf = c.chain.length ? c.chain[c.chain.length - 1].xf : undefined
+      // geometry in the coordinates of the active layout (mapped through the viewport if needed)
+      const g = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, c.map)
+      if (!g || (g.kind !== 'curve' && g.kind !== 'circle' && g.kind !== 'arc')) continue
+      geoms.push(g)
+      points.push(...snapPointsOf(g, kinds, p))
+      if (base) points.push(...snapPointsFrom(g, base, kinds))
+    }
+    if (kinds.has('intersection') && geoms.length > 1) points.push(...intersectionsNear(geoms, p, tol))
+    const best = chooseSnap(points, p, tol)
+    return best ? { p: best.p, kind: best.kind } : null
+  }
+
+  panBy(dxPx: number, dyPx: number): void {
+    // Shift the visible rectangle and zoom to it with no margin: same scale, moved view.
+    // (Setting view.center does not move the camera of the active layout view.)
+    const view = this.view
+    const r = view.canvas.getBoundingClientRect()
+    const tl = view.screenToWorld({ x: 0, y: 0 })
+    const br = view.screenToWorld({ x: r.width, y: r.height })
+    const a = view.screenToWorld({ x: 0, y: 0 })
+    const b = view.screenToWorld({ x: dxPx, y: dyPx })
+    const wx = b.x - a.x
+    const wy = b.y - a.y
+    // a new box: the engine's drawing extents are undefined for a while after a redraw (font changes)
+    this.fitView({ minX: Math.min(tl.x, br.x) - wx, minY: Math.min(tl.y, br.y) - wy, maxX: Math.max(tl.x, br.x) - wx, maxY: Math.max(tl.y, br.y) - wy }, 1)
+    this.emit('viewChanged')
+  }
+
+  // ------------------------------------------------------------------ view rotation
+  /**
+   * Quarter turns of the view per layout (this session; a new drawing starts unrotated). The camera of the
+   * layout view is turned about the view axis the way mlightcad turns the camera of a twisted viewport
+   * (`up` and the Euler angle); its `flyTo` resets the rotation on every zoom, so the layout view gets a
+   * `flyTo` that turns it back. Paper sheets with viewports are not turned: the viewports draw the model with
+   * cameras of their own, placed by unrotated screen rectangles.
+   */
+  private turns = new Map<string, number>()
+
+  canRotateView(): boolean {
+    return this._isOpen && this.viewports().length === 0
+  }
+
+  viewRotation(): number {
+    return (this.turns.get(this.activeLayoutId()) ?? 0) * 90
+  }
+
+  setViewRotation(deg: number): boolean {
+    if (!this.canRotateView()) return false
+    const q = (((Math.round(deg / 90) % 4) + 4) % 4) as 0 | 1 | 2 | 3
+    const id = this.activeLayoutId()
+    if (q) this.turns.set(id, q)
+    else this.turns.delete(id)
+    this.turnView()
+    this.emit('viewChanged')
+    return true
+  }
+
+  /** Turn the camera of the active layout view as `turns` says (about the view centre: what is shown stays). */
+  private turnView(): void {
+    const lv = this.view.activeLayoutView as unknown as LayoutViewLike | undefined
+    if (!lv) return
+    if (!lv.__qlTurn) {
+      const fly = lv.flyTo.bind(lv)
+      lv.flyTo = (point, scale) => {
+        fly(point, scale)
+        lv.__qlTurn?.()
+      }
+    }
+    lv.__qlTurn = () => {
+      const a = ((this.turns.get(lv.layoutBtrId) ?? 0) * Math.PI) / 2
+      const cam = lv.internalCamera
+      cam.up.set(-Math.sin(a), Math.cos(a), 0)
+      cam.rotation.set(0, 0, a)
+      cam.updateProjectionMatrix()
+      // worldToScreen projects with the world matrix: bring it up to date before the next frame
+      cam.updateMatrixWorld()
+    }
+    lv.__qlTurn()
+    this.view.isDirty = true
+  }
+
+  /** Odd quarter turns: the screen's width runs along the world's Y axis. */
+  private turnedSideways(): boolean {
+    return (this.turns.get(this.activeLayoutId()) ?? 0) % 2 === 1
+  }
+
+  /**
+   * Show a world box with a margin. The engine fits the box's width to the screen's width; turned by a
+   * quarter, the world's width runs up the screen, so the box is given to it turned (same centre).
+   */
+  private fitView(b: Box, margin: number): void {
+    const cx = (b.minX + b.maxX) / 2
+    const cy = (b.minY + b.maxY) / 2
+    const [w, hh] = this.turnedSideways() ? [b.maxY - b.minY, b.maxX - b.minX] : [b.maxX - b.minX, b.maxY - b.minY]
+    const box = new AcGeBox2d()
+    box.expandByPoint({ x: cx - w / 2, y: cy - hh / 2 })
+    box.expandByPoint({ x: cx + w / 2, y: cy + hh / 2 })
+    this.view.zoomTo(box, margin)
+  }
+
+  toggleBackground(): void {
+    this.mgr.sendStringToExecute('switchbg')
+  }
+
+  viewports(): SheetViewport[] {
+    if (!this.isOpen) return []
+    const btr = this.db.tables.blockTable.getIdAt(this.activeLayoutId())
+    if (!btr || btr.isModelSapce) return []
+    const out: SheetViewport[] = []
+    for (const e of btr.newIterator()) {
+      if (!(e instanceof AcDbViewport)) continue
+      const vp = paperViewport(e)
+      if (vp) out.push({ id: String(e.objectId), frame: vp.frame, scale: vp.scale })
+    }
+    return out
+  }
+
+  layouts(): CadLayout[] {
+    const db = this.db
+    const seen = new Set<string>()
+    const out: (CadLayout & { order: number })[] = []
+    for (const l of db.objects.layout.newIterator()) {
+      const id = l.blockTableRecordId
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const btr = db.tables.blockTable.getIdAt(id)
+      out.push({ id, name: l.layoutName, isModel: !!btr?.isModelSapce, order: l.tabOrder })
+    }
+    return out.sort((a, b) => Number(b.isModel) - Number(a.isModel) || a.order - b.order).map(({ order: _o, ...l }) => l)
+  }
+
+  activeLayoutId(): string {
+    return this.view.activeLayoutBtrId || this.db.currentSpaceId
+  }
+
+  setActiveLayout(id: string): void {
+    if (id === this.activeLayoutId()) return
+    this.cancelInput()
+    acdbHostApplicationServices().layoutManager.setCurrentLayoutBtrId(id, this.db)
+  }
+
+  worldToScreen(p: Pt): Pt {
+    const s = this.view.worldToScreen(p)
+    return { x: s.x, y: s.y }
+  }
+  screenToWorld(p: Pt): Pt {
+    const w = this.view.screenToWorld(p)
+    return { x: w.x, y: w.y }
+  }
+  /** Size of one screen pixel in world units of the active layout. */
+  private worldPerPixel(): number {
+    const a = this.view.screenToWorld({ x: 0, y: 0 })
+    const b = this.view.screenToWorld({ x: 1, y: 0 })
+    return Math.hypot(b.x - a.x, b.y - a.y) || 1
+  }
+
+  viewElement(): HTMLElement {
+    return this.view.canvas
+  }
+
+  zoomExtents(): void {
+    // On paper layouts the engine's drawing extents cover only part of the sheet: fit the union of
+    // the extents of the layout's own entities (viewports, title block, texts) instead.
+    const box = this.layoutExtents()
+    const ext = this.view.getDrawingExtents()
+    if (box) this.zoomBox(box, 1.05)
+    // the engine's own fit does not know the view is turned
+    else if (ext && this.turnedSideways()) this.zoomBox({ minX: ext.min.x, minY: ext.min.y, maxX: ext.max.x, maxY: ext.max.y }, 1.05)
+    else if (ext) this.view.zoomToFitDrawing()
+    else {
+      // model space right after a redraw: the engine has no extents yet — use the entities'
+      const b = this.layoutExtents(true)
+      if (b) this.zoomBox(b, 1.05)
+    }
+    this.emit('viewChanged')
+  }
+
+  /** Extents of the entities of the active paper layout; undefined for model space or an empty sheet. */
+  private layoutExtents(model = false): Box | undefined {
+    const id = this.activeLayoutId()
+    const btr = this.db.tables.blockTable.getIdAt(id)
+    if (!btr || (btr.isModelSapce && !model)) return undefined
+    const b: Box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+    for (const e of btr.newIterator()) {
+      try {
+        const x = e.geometricExtents
+        if (!x || ![x.min.x, x.min.y, x.max.x, x.max.y].every(Number.isFinite)) continue
+        b.minX = Math.min(b.minX, x.min.x)
+        b.minY = Math.min(b.minY, x.min.y)
+        b.maxX = Math.max(b.maxX, x.max.x)
+        b.maxY = Math.max(b.maxY, x.max.y)
+      } catch {
+        /* entity without extents */
+      }
+    }
+    return b.maxX > b.minX && b.maxY > b.minY ? b : undefined
+  }
+
+  zoomToBox(b: Box): void {
+    this.zoomBox(b, 1.2)
+  }
+  viewBox(): Box {
+    const r = this.view.canvas.getBoundingClientRect()
+    const a = this.screenToWorld({ x: 0, y: 0 })
+    const b = this.screenToWorld({ x: r.width, y: r.height })
+    return { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) }
+  }
+  setViewBox(b: Box): void {
+    this.zoomBox(b, 1)
+    this.emit('viewChanged')
+  }
+  async snapshot(b: Box, longSide: number): Promise<EngineSnapshot | undefined> {
+    if (!this.isOpen) return undefined
+    // the engine's off-screen render: the camera framed on the box, the live view left as it is
+    const url = await new AcApRasterImageConvertor('png').captureToDataUrl(new AcGeBox2d({ x: b.minX, y: b.minY }, { x: b.maxX, y: b.maxY }), Math.min(8192, Math.max(64, Math.round(longSide))))
+    if (!url) return undefined
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const c = document.createElement('canvas')
+    c.width = img.naturalWidth
+    c.height = img.naturalHeight
+    const g = c.getContext('2d', { willReadFrequently: true })
+    if (!g) return undefined
+    g.drawImage(img, 0, 0)
+    const bg = this.view.backgroundColor
+    return { width: c.width, height: c.height, data: g.getImageData(0, 0, c.width, c.height).data, background: [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255] }
+  }
+  /** Zoom to a box; `margin` > 1 leaves space around it. */
+  private zoomBox(b: Box, margin: number): void {
+    // the engine's own first framing of a just opened drawing is still to come: do this again after it
+    if (this.openFit) this.openFit.pending = { box: b, margin }
+    // a new box (in fitView): the engine's drawing extents are undefined for a while after a redraw (font changes)
+    this.fitView(b, margin)
+  }
+  zoomBy(factor: number): void {
+    const el = this.view.canvas
+    const r = el.getBoundingClientRect()
+    const c = this.screenToWorld({ x: r.width / 2, y: r.height / 2 })
+    // the screen's size in world units (along the screen, whatever the turn of the view)
+    let w = (r.width * this.worldPerPixel()) / factor
+    let h = (r.height * this.worldPerPixel()) / factor
+    if (this.turnedSideways()) [w, h] = [h, w]
+    // no margin: zoom in and zoom out by the same factor are exact inverses
+    this.zoomBox({ minX: c.x - w / 2, maxX: c.x + w / 2, minY: c.y - h / 2, maxY: c.y + h / 2 }, 1)
+    this.emit('viewChanged')
+  }
+
+  // ------------------------------------------------------------------ input
+  async getPoint(o: GetPointOptions): Promise<PointResult> {
+    const editor = this.view.editor
+    const opt = new AcEdPromptPointOptions(o.prompt)
+    opt.allowNone = !!o.allowDone
+    if (o.noSnap) opt.disableOSnap = true
+    if (o.basePoint) {
+      opt.basePoint = new AcGePoint3d(o.basePoint.x, o.basePoint.y, 0)
+      opt.useBasePoint = true
+    }
+    if (o.onMove) opt.jig = new PointJig(this.view, o.onMove)
+    const r = await editor.getPoint(opt)
+    if (r.status === AcEdPromptStatus.OK && r.value) return { kind: 'point', p: { x: r.value.x, y: r.value.y } }
+    if (r.status === AcEdPromptStatus.None) return { kind: 'done' }
+    return { kind: 'cancel' }
+  }
+
+  cancelInput(): void {
+    try {
+      this.mgr?.curView.editor.cancelActiveInput()
+    } catch {
+      /* no active input */
+    }
+  }
+
+  // ------------------------------------------------------------------ picking
+  pickAt(p: Pt, opts: PickOptions = {}): PickedObject | null {
+    const cands = this.collectCandidates(p, opts.radiusPx ?? 6, true)
+    if (!cands.length) return null
+    return this.rankAndChoose(cands, p, opts)
+  }
+
+  /**
+   * Every object under the cursor: a top-level entity, or a leaf inside a block with the chain of
+   * inserts leading to it. Identical inserts may be drawn instanced and then report their leaves
+   * without ids: those are located geometrically by the leaf's box.
+   */
+  private collectCandidates(p: Pt, radiusPx: number, dimensionsAsObjects: boolean): Candidate[] {
+    const view = this.view
+    const bt = this.db.tables.blockTable
+    const hits = view.pick(p, radiusPx, false)
+    if (!hits.length) return []
+    // Most specific object first: the smallest hit box.
+    const size = (a: { minX: number; minY: number; maxX: number; maxY: number }) => (a.maxX - a.minX) * (a.maxY - a.minY)
+    const sorted = [...hits].sort((a, b) => size(a) - size(b))
+    const cands: Candidate[] = []
+    for (const h of sorted) {
+      const ent = bt.getEntityById(h.id)
+      if (!ent) continue
+      const mapper = h.viewportId ? view.getViewportCoordinateMapper(h.viewportId) : undefined
+      const local = mapper ? mapper.paperToModel(p) : p
+      const map = mapper ? (q: Pt) => mapper.modelToPaper(q) : undefined
+      const viewportId = mapper ? String(h.viewportId) : undefined
+      if (!(ent instanceof AcDbBlockReference)) {
+        cands.push({ ent, chain: [], leaf: ent, at: local, local, map, viewportId })
+        continue
+      }
+      const top: ChainLink = { ref: ent, xf: fromMatrix4(ent.blockTransform.elements) }
+      const children = (h.children ?? []).slice(0, MAX_PICK_CHILDREN)
+      for (const c of children) {
+        const at = { x: (c.minX + c.maxX) / 2, y: (c.minY + c.maxY) / 2 }
+        let leaf = c.id ? bt.getEntityById(c.id) : undefined
+        // a line / arrow / text of a dimension's anonymous block stands for the dimension itself
+        if (leaf && dimensionsAsObjects) leaf = this.dimensionOwning(leaf) ?? leaf
+        if (leaf) {
+          cands.push({ ent, chain: [top, ...(this.findChain(ent, leaf.ownerId, top.xf, at) ?? [])], leaf, at, local, map, viewportId })
+        } else {
+          const chain = [top, ...this.chainAtPoint(top, at)]
+          const last = chain[chain.length - 1]
+          cands.push({ ent, chain, leaf: this.leafAtPoint(last, at), at, local, map, viewportId })
+        }
+      }
+      if (!children.length) cands.push({ ent, chain: [top], at: local, local, map, viewportId })
+    }
+    return cands
+  }
+
+  private rankAndChoose(cands: Candidate[], _p: Pt, opts: PickOptions): PickedObject | null {
+
+    // Rank the objects by their real geometry, not by bounding boxes: a line / arc / dimension
+    // within the pick aperture beats a large hatch or outline that merely contains the cursor.
+    const wpp = this.worldPerPixel()
+    const scored: { c: Candidate; leaf: AcDbEntity; xf?: Affine; tier: number; d: number; a: number }[] = []
+    const seen = new Set<string>()
+    for (const c of cands) {
+      if (!c.leaf || c.leaf instanceof AcDbBlockReference) continue
+      const key = [...c.chain.map(l => l.ref.objectId), c.leaf.objectId].join('/')
+      if (seen.has(key)) continue
+      seen.add(key)
+      const xf = c.chain.length ? c.chain[c.chain.length - 1].xf : undefined
+      const geo = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, undefined)
+      if (!geo) continue
+      // aperture in the coordinates of the hit (model space when picked through a viewport)
+      const k = c.map ? Math.hypot(c.map({ x: c.local.x + 1, y: c.local.y }).x - c.map(c.local).x, c.map({ x: c.local.x + 1, y: c.local.y }).y - c.map(c.local).y) : 1
+      const tol = ((opts.radiusPx ?? 6) * wpp) / (k || 1)
+      scored.push({ c, leaf: c.leaf, xf, ...proximity(geo, c.local, tol) })
+    }
+    scored.sort((x, y) => x.tier - y.tier || x.d - y.d || x.a - y.a)
+
+    // Options under the cursor, in the order Tab walks them:
+    // - counting (preferBlock): for each object nearest first, its block and then the enclosing
+    //   blocks (xrefs themselves skipped); after all blocks — the plain objects;
+    // - by object: the objects, nearest first.
+    // Only descriptors are collected; geometry is built for the chosen option alone.
+    type Opt =
+      | { kind: 'block'; s: (typeof scored)[number]; at: number; level: number; levels: number }
+      | { kind: 'leaf'; s: (typeof scored)[number] }
+    const options: Opt[] = []
+    const seenOpt = new Set<string>()
+    if (opts.preferBlock) {
+      for (const s of scored) {
+        const levels = s.c.chain.map((l, i) => ({ l, i })).filter(x => !x.l.ref.blockTableRecord?.isXref)
+        for (let k = levels.length - 1; k >= 0; k--) {
+          const key = s.c.chain.slice(0, levels[k].i + 1).map(l => l.ref.objectId).join('/')
+          if (seenOpt.has(key)) continue
+          seenOpt.add(key)
+          options.push({ kind: 'block', s, at: levels[k].i, level: k + 1, levels: levels.length })
+        }
+        if (options.length >= MAX_PICK_OPTIONS) break
+      }
+    }
+    for (const s of scored) {
+      if (options.length >= MAX_PICK_OPTIONS) break
+      options.push({ kind: 'leaf', s })
+    }
+    if (options.length) {
+      const n = options.length
+      const i = (((opts.cycle ?? opts.blockUp ?? 0) % n) + n) % n
+      const o = options[i]
+      const c = o.s.c
+      const choice = { index: i + 1, total: n }
+      if (o.kind === 'block') {
+        const ref = c.chain[o.at].ref
+        const parentXf = o.at > 0 ? c.chain[o.at - 1].xf : IDENTITY
+        const geo = this.blockGeometry(ref, parentXf, c.map)
+        if (geo)
+          return {
+            path: c.chain.slice(0, o.at + 1).map(l => l.ref.objectId),
+            type: ref.type,
+            layer: ref.layer,
+            blockName: ref.blockName,
+            geometry: geo,
+            viaViewport: !!c.map,
+            viewportId: c.viewportId,
+            level: { index: o.level, total: o.levels },
+            container: o.at > 0 ? c.chain[o.at - 1].ref.blockName : undefined,
+            choice
+          }
+      } else {
+        const s = o.s
+        const geo = this.geometryOf(s.leaf, s.xf ? q => apply(s.xf!, q) : undefined, c.map)
+        if (geo) {
+          const blocks = c.chain.map(l => l.ref.blockName)
+          return {
+            path: [...c.chain.map(l => l.ref.objectId), s.leaf.objectId],
+            type: s.leaf.type,
+            layer: s.leaf.layer,
+            geometry: geo,
+            viaViewport: !!c.map,
+            viewportId: c.viewportId,
+            container: blocks.length ? blocks[blocks.length - 1] : undefined,
+            choice
+          }
+        }
+      }
+    }
+
+    // nothing but blocks under the cursor: the smallest block itself
+    const b = cands.find(c => c.ent instanceof AcDbBlockReference)
+    if (b && b.ent instanceof AcDbBlockReference) {
+      const geo = this.blockGeometry(b.ent, IDENTITY, b.map)
+      if (geo) return { path: [b.ent.objectId], type: b.ent.type, layer: b.ent.layer, blockName: b.ent.blockName, geometry: geo, viaViewport: !!b.map, viewportId: b.viewportId }
+    }
+    return null
+  }
+
+  /** Dimension whose anonymous block owns `e`, if any (dimensions are drawn from such blocks). */
+  private dimensionOwning(e: AcDbEntity): AcDbDimension | undefined {
+    const owner = this.db.tables.blockTable.getIdAt(e.ownerId)
+    if (!owner || owner.isModelSapce || owner.isPaperSapce) return undefined
+    if (!this.dimIndex || this.dimIndex.db !== this.db) {
+      const map = new Map<string, AcDbDimension>()
+      for (const btr of this.db.tables.blockTable.newIterator())
+        for (const x of btr.newIterator()) if (x instanceof AcDbDimension && x.dimBlockId) map.set(x.dimBlockId, x)
+      this.dimIndex = { db: this.db, map }
+    }
+    return this.dimIndex.map.get(owner.name)
+  }
+
+  /** Nested inserts under point `p` (deepest, smallest first at each level), below `top`. */
+  private chainAtPoint(top: ChainLink, p: Pt): ChainLink[] {
+    const out: ChainLink[] = []
+    let cur = top
+    for (let depth = 0; depth < MAX_NESTING; depth++) {
+      const btr = cur.ref.blockTableRecord
+      if (!btr) break
+      let best: { link: ChainLink; a: number } | undefined
+      for (const e of btr.newIterator()) {
+        if (!(e instanceof AcDbBlockReference)) continue
+        const box = boxFrom(e, q => apply(cur.xf, q))
+        if (!box || !inBox(p, box)) continue
+        const a = (box.maxX - box.minX) * (box.maxY - box.minY)
+        if (!best || a < best.a) best = { link: { ref: e, xf: compose(cur.xf, fromMatrix4(e.blockTransform.elements)) }, a }
+      }
+      if (!best) break
+      out.push(best.link)
+      cur = best.link
+    }
+    return out
+  }
+
+  /** The smallest non-block entity of the innermost insert whose box contains `p`. */
+  private leafAtPoint(link: ChainLink, p: Pt): AcDbEntity | undefined {
+    const btr = link.ref.blockTableRecord
+    if (!btr) return undefined
+    let best: { e: AcDbEntity; a: number } | undefined
+    for (const e of btr.newIterator()) {
+      if (e instanceof AcDbBlockReference) continue
+      const box = boxFrom(e, q => apply(link.xf, q))
+      if (!box || !inBox(p, box)) continue
+      const a = (box.maxX - box.minX) * (box.maxY - box.minY)
+      if (!best || a < best.a) best = { e, a }
+    }
+    return best?.e
+  }
+
+  /** Chain of nested inserts from `top` down to the block definition `targetBtrId`, preferring the one under `p`. */
+  private findChain(top: AcDbBlockReference, targetBtrId: string, topXf: Affine, p: Pt): ChainLink[] | null {
+    const start = top.blockTableRecord
+    if (!start) return null
+    if (start.objectId === targetBtrId) return []
+    // which block definitions lead to the target: cached per drawing (picking runs on every mouse move)
+    if (!this.reachCache || this.reachCache.db !== this.db) this.reachCache = { db: this.db, map: new Map() }
+    let reach = this.reachCache.map.get(targetBtrId)
+    if (!reach) this.reachCache.map.set(targetBtrId, (reach = new Map<string, boolean>()))
+    const reaches = (btrId: string, depth: number): boolean => {
+      if (btrId === targetBtrId) return true
+      if (depth > MAX_NESTING) return false
+      const known = reach.get(btrId)
+      if (known !== undefined) return known
+      reach.set(btrId, false) // cycle guard
+      const btr = this.db.tables.blockTable.getIdAt(btrId)
+      let ok = false
+      if (btr)
+        for (const e of btr.newIterator())
+          if (e instanceof AcDbBlockReference && e.blockTableRecord && reaches(e.blockTableRecord.objectId, depth + 1)) {
+            ok = true
+            break
+          }
+      reach.set(btrId, ok)
+      return ok
+    }
+    const walk = (btrId: string, xf: Affine, depth: number): ChainLink[] | null => {
+      if (btrId === targetBtrId) return []
+      if (depth > MAX_NESTING) return null
+      const btr = this.db.tables.blockTable.getIdAt(btrId)
+      if (!btr) return null
+      let fallback: ChainLink[] | null = null
+      for (const e of btr.newIterator()) {
+        if (!(e instanceof AcDbBlockReference) || !e.blockTableRecord) continue
+        const childId = e.blockTableRecord.objectId
+        if (!reaches(childId, depth + 1)) continue
+        const box = boxFrom(e, q => apply(xf, q))
+        const under = !!box && inBox(p, box)
+        if (!under && fallback) continue
+        const cxf = compose(xf, fromMatrix4(e.blockTransform.elements))
+        const rest = walk(childId, cxf, depth + 1)
+        if (!rest) continue
+        const link = [{ ref: e, xf: cxf }, ...rest]
+        if (under) return link // the insert under the cursor
+        fallback = link
+      }
+      return fallback
+    }
+    return walk(start.objectId, topXf, 1)
+  }
+
+  private blockGeometry(ref: AcDbBlockReference, parentXf: Affine, map?: (p: Pt) => Pt): CadGeometry | null {
+    const T = (q: Pt) => {
+      const w = apply(parentXf, q)
+      return map ? map(w) : w
+    }
+    const box = boxFrom(ref, T)
+    if (!box) return null
+    return { kind: 'block', insert: T(ref.position), box }
+  }
+
+  /** Extract planar geometry; `xf` maps block-definition coords to world, `map` world → paper. */
+  private geometryOf(e: AcDbEntity, xf?: (p: Pt) => Pt, map?: (p: Pt) => Pt): CadGeometry | null {
+    const T = (p: Pt): Pt => {
+      let q = { x: p.x, y: p.y }
+      if (xf) q = xf(q)
+      if (map) q = map(q)
+      return { x: q.x, y: q.y }
+    }
+    const simple = !xf && !map
+    // Under a similarity (uniform scale, rotation, mirror) circles and arcs stay exact; under a
+    // non-uniform one (a block scaled differently in X and Y) they become ellipses: finely tessellated.
+    const sim = simple ? { scale: 1, rot: 0, mirror: false } : similarityOf(T)
+    const curve = (verts: BulgeVertex[], closed: boolean): CadGeometry =>
+      sim
+        ? { kind: 'curve', vertices: verts.map(v => ({ ...T(v), bulge: sim.mirror ? -(v.bulge ?? 0) : v.bulge ?? 0 })), closed }
+        : { kind: 'curve', vertices: tessellateBulgePolyline(verts, closed, FINE_STEP).map(T), closed }
+    if (e instanceof AcDbLine) return { kind: 'curve', vertices: [T(e.startPoint), T(e.endPoint)], closed: false }
+    if (e instanceof AcDbPolyline) return curve(polylineVertices(e), e.closed)
+    if (e instanceof AcDb2dPolyline) {
+      const n = e.numberOfVertices
+      const v: BulgeVertex[] = []
+      for (let i = 0; i < n; i++) {
+        const p = e.getPointAt(i)
+        v.push({ x: p.x, y: p.y, bulge: e.getBulgeAt(i) })
+      }
+      return curve(v, e.closed)
+    }
+    if (e instanceof AcDbCircle) {
+      if (sim) return { kind: 'circle', center: T(e.center), radius: e.radius * sim.scale }
+      const pts = circlePoints({ x: e.center.x, y: e.center.y }, e.radius, FINE_SEGMENTS).map(T)
+      return { kind: 'curve', vertices: pts, closed: true }
+    }
+    if (e instanceof AcDbArc) {
+      if (sim) {
+        const a = arcAnglesThrough(e.startAngle, e.endAngle, sim)
+        return { kind: 'arc', center: T(e.center), radius: e.radius * sim.scale, start: a.start, end: a.end }
+      }
+      const pts: Pt[] = []
+      const sweep = arcSweep(e.startAngle, e.endAngle)
+      const n = Math.max(8, Math.ceil((sweep / (2 * Math.PI)) * FINE_SEGMENTS))
+      for (let i = 0; i <= n; i++) {
+        const t = e.startAngle + (sweep * i) / n
+        pts.push(T({ x: e.center.x + e.radius * Math.cos(t), y: e.center.y + e.radius * Math.sin(t) }))
+      }
+      return { kind: 'curve', vertices: pts, closed: false }
+    }
+    if (e instanceof AcDbHatch) {
+      const box = boxFrom(e, T)
+      const scale = xf || map ? areaScale(T) : 1
+      return { kind: 'region', loops: box ? [boxLoop(box)] : [], area: e.area * scale }
+    }
+    if (e instanceof AcDbBlockReference) {
+      const box = boxFrom(e, T)
+      if (!box) return null
+      return { kind: 'block', insert: T(e.position), box }
+    }
+    if (e instanceof AcDbDimension) {
+      // extents of a dimension may be empty: fall back to the box of its anonymous block
+      let box = boxFrom(e, T)
+      const blk = e.dimBlockId ? this.db.tables.blockTable.getAt(e.dimBlockId) : undefined
+      if (!box && blk) for (const x of blk.newIterator()) box = unionBox(box, boxFrom(x, T))
+      if (!box) return null
+      let value: number | undefined
+      try {
+        value = e.measurement
+      } catch {
+        value = undefined
+      }
+      if (value !== undefined && (xf || map)) value = dimensionThrough(e, value, T, sim)
+      return { kind: 'dimension', value, box }
+    }
+    const box = boxFrom(e, T)
+    return box ? { kind: 'other', box } : null
+  }
+
+  /** Model → sheet through a viewport of the active sheet; undefined when there is no such viewport. */
+  private viewportMapper(viewportId: string): { map: (p: Pt) => Pt; contains: (p: Pt) => boolean } | undefined {
+    try {
+      const m = this.view.getViewportCoordinateMapper(viewportId as never)
+      if (!m) return undefined
+      return {
+        map: q => {
+          const r = m.modelToPaper(q)
+          return { x: r.x, y: r.y }
+        },
+        contains: q => m.containsPaperPoint(q)
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  objectGeometry(path: readonly string[], viewportId?: string): ObjectGeometry | null {
+    if (!this.isOpen || !path.length) return null
+    const bt = this.db.tables.blockTable
+    let ent = bt.getEntityById(path[0])
+    // an object of the model counted through a viewport of this sheet: its geometry mapped onto the sheet
+    const vp = viewportId ? this.viewportMapper(viewportId) : undefined
+    if (viewportId && !vp) return null
+    const owner = vp ? this.view.modelSpaceBtrId : this.activeLayoutId()
+    if (!ent || ent.ownerId !== owner) return null
+    const map = vp?.map
+    // down the chain of inserts: the transform of the parent of the last object
+    let xf: Affine = IDENTITY
+    for (let i = 1; i < path.length; i++) {
+      if (!(ent instanceof AcDbBlockReference)) return null
+      xf = compose(xf, fromMatrix4(ent.blockTransform.elements))
+      const next = bt.getEntityById(path[i])
+      if (!next) return null
+      ent = next
+    }
+    const out: CadGeometry[] = []
+    const add = (e: AcDbEntity, exf: Affine, depth: number) => {
+      if (out.length >= MAX_OBJECT_PARTS || depth > MAX_NESTING) return
+      if (e instanceof AcDbBlockReference) {
+        const btr = e.blockTableRecord
+        if (!btr) return
+        const cxf = compose(exf, fromMatrix4(e.blockTransform.elements))
+        for (const x of btr.newIterator()) add(x, cxf, depth + 1)
+        return
+      }
+      const g = this.geometryOf(e, exf === IDENTITY ? undefined : q => apply(exf, q), map)
+      // inside a block only the linework: texts, hatches and the like would show as boxes
+      if (g && (depth === 0 || g.kind === 'curve' || g.kind === 'circle' || g.kind === 'arc')) out.push(g)
+    }
+    add(ent, xf, 0)
+    if (!out.length) return null
+    if (!(ent instanceof AcDbBlockReference)) return { parts: out }
+    const insert = apply(xf, ent.position)
+    return { parts: out, insert: map ? map(insert) : insert }
+  }
+
+  // ------------------------------------------------------------------ counting
+  /** Is a layer shown (on and not frozen)? Unknown layers are. */
+  private layerShown(): (name: string) => boolean {
+    const cache = new Map<string, boolean>()
+    const lt = this.db.tables.layerTable
+    return name => {
+      let v = cache.get(name)
+      if (v === undefined) {
+        const l = lt.getAt(name)
+        v = !l || (!l.isOff && !l.isFrozen)
+        cache.set(name, v)
+      }
+      return v
+    }
+  }
+
+  /** The dynamic block an anonymous block reference (`*U…`) shows a state of; else its own block name. */
+  private familyResolver(): (e: AcDbBlockReference) => string {
+    const db = this.db
+    const cache = new Map<string, string>()
+    return e => {
+      const n = e.blockName
+      if (!acdbIsAnonymousUserBlockName(n)) return n
+      let fam = cache.get(n)
+      if (fam !== undefined) return fam
+      fam = n
+      try {
+        const id = new AcDbDynBlockReference(e).dynamicBlockTableRecord(db)
+        const btr = id ? db.tables.blockTable.getIdAt(id) : undefined
+        if (btr?.name) fam = btr.name
+      } catch {
+        /* not a dynamic block: counted by its own name */
+      }
+      cache.set(n, fam)
+      return fam
+    }
+  }
+
+  /** A reference of the block `name` anywhere in the drawing (the active layout first). */
+  private someReferenceOf(name: string): AcDbBlockReference | undefined {
+    const bt = this.db.tables.blockTable
+    const first = bt.getIdAt(this.activeLayoutId())
+    const records = [...(first ? [first] : []), ...bt.newIterator()]
+    for (const btr of records) for (const e of btr.newIterator()) if (e instanceof AcDbBlockReference && e.blockName === name) return e
+    return undefined
+  }
+
+  countBlocks(blockName: string, viaViewport = false, opts: BlockCountOptions = {}): BlockCountResult {
+    const db = this.db
+    const layoutId = this.activeLayoutId()
+    const spaces = [layoutId]
+    const modelId = this.view.modelSpaceBtrId
+    if (viaViewport && modelId && modelId !== layoutId) spaces.push(modelId)
+    // what is counted: the block itself (exact), or every state of the dynamic block it belongs to
+    const familyOf = this.familyResolver()
+    let target = blockName
+    if (!opts.exact) {
+      const sample = acdbIsAnonymousUserBlockName(blockName) ? this.someReferenceOf(blockName) : undefined
+      if (sample) target = familyOf(sample)
+    }
+    const names = new Set<string>([target])
+    const matches = (e: AcDbBlockReference) => {
+      const hit = opts.exact ? e.blockName === blockName : e.blockName === target || familyOf(e) === target
+      if (hit) names.add(e.blockName)
+      return hit
+    }
+    // layers switched off: their references do not count (objects on layer 0 in a block take the layer of the insert)
+    const shown = this.layerShown()
+    const effLayer = (e: AcDbEntity, parent: string | undefined) => (e.layer === '0' && parent !== undefined ? parent : e.layer)
+    // occurrences inside one insert of a block definition (memoised per layer of the insert, cycle-safe)
+    const memo = new Map<string, number>()
+    const inside = (btrId: string, depth: number, parent: string, visibleOnly: boolean): number => {
+      if (depth > MAX_NESTING) return 0
+      const key = `${btrId}|${parent}|${visibleOnly ? 1 : 0}`
+      const cached = memo.get(key)
+      if (cached !== undefined) return cached
+      memo.set(key, 0)
+      const btr = db.tables.blockTable.getIdAt(btrId)
+      let n = 0
+      if (btr)
+        for (const e of btr.newIterator()) {
+          if (!(e instanceof AcDbBlockReference)) continue
+          const eff = effLayer(e, parent)
+          if (visibleOnly && !shown(eff)) continue
+          if (matches(e)) n += arrayMultiplier(e)
+          else if (e.blockTableRecord) n += arrayMultiplier(e) * inside(e.blockTableRecord.objectId, depth + 1, eff, visibleOnly)
+        }
+      memo.set(key, n)
+      return n
+    }
+    const visibleOnly = !opts.allLayers
+    let count = 0
+    let all = 0
+    const instances: PickedObject[] = []
+    // occurrences in the model are outlined on the sheet through the viewport that shows them (the first one)
+    const mappers = viaViewport && modelId && modelId !== layoutId ? this.viewports().map(v => ({ id: v.id, m: this.viewportMapper(v.id) })).filter(x => !!x.m) : []
+    const outlineOf = (e: AcDbBlockReference, xf: Affine, inModel: boolean): { geo: CadGeometry | null; viewportId?: string } | null => {
+      if (!inModel) return { geo: this.blockGeometry(e, xf) }
+      const ins = apply(xf, e.position)
+      for (const { id, m } of mappers) if (m!.contains(m!.map(ins))) return { geo: this.blockGeometry(e, xf, m!.map), viewportId: id }
+      return null
+    }
+    // walk with composed transforms to outline every occurrence on the active layout
+    const walk = (btrId: string, xf: Affine, path: string[], depth: number, outline: boolean, parent: string | undefined, inModel = false) => {
+      const btr = db.tables.blockTable.getIdAt(btrId)
+      if (!btr || depth > MAX_NESTING) return
+      for (const e of btr.newIterator()) {
+        if (!(e instanceof AcDbBlockReference)) continue
+        const eff = effLayer(e, parent)
+        const visible = !visibleOnly || shown(eff)
+        if (matches(e)) {
+          if (depth === 0) {
+            all += arrayMultiplier(e)
+            if (visible) count += arrayMultiplier(e)
+          }
+          if (visible && outline && instances.length < MAX_OUTLINES) {
+            const o = outlineOf(e, xf, inModel)
+            if (o?.geo)
+              instances.push({ path: [...path, e.objectId], type: e.type, layer: e.layer, blockName: e.blockName, geometry: o.geo, ...(o.viewportId ? { viaViewport: true, viewportId: o.viewportId } : {}) })
+          }
+        } else if (e.blockTableRecord) {
+          const childId = e.blockTableRecord.objectId
+          if (depth === 0) {
+            all += arrayMultiplier(e) * inside(childId, 1, eff, false)
+            if (!visible) continue
+          } else if (!visible) continue
+          const n = inside(childId, depth + 1, eff, visibleOnly)
+          if (!n) continue
+          if (depth === 0) count += arrayMultiplier(e) * n
+          if (outline && instances.length < MAX_OUTLINES) walk(childId, compose(xf, fromMatrix4(e.blockTransform.elements)), [...path, e.objectId], depth + 1, outline, eff, inModel)
+        }
+      }
+    }
+    for (const spaceId of spaces) {
+      const inModel = spaceId !== layoutId
+      walk(spaceId, IDENTITY, [], 0, !inModel || mappers.length > 0, undefined, inModel)
+    }
+    if (opts.within) {
+      // in a box: every occurrence by its own insertion point — each copy of an array, each nested one
+      const W = opts.within
+      const inBox = (q: Pt) => q.x >= W.minX && q.x <= W.maxX && q.y >= W.minY && q.y <= W.maxY
+      const onSheet = (q: Pt): Pt | undefined => q
+      const throughViewport = (q: Pt): Pt | undefined => {
+        for (const { m } of mappers) {
+          const s = m!.map(q)
+          if (m!.contains(s)) return s
+        }
+        return undefined
+      }
+      count = 0
+      all = 0
+      const walkIn = (btrId: string, xf: Affine, depth: number, parent: string | undefined, visible: boolean, place: (q: Pt) => Pt | undefined) => {
+        const btr = db.tables.blockTable.getIdAt(btrId)
+        if (!btr || depth > MAX_NESTING) return
+        for (const e of btr.newIterator()) {
+          if (!(e instanceof AcDbBlockReference)) continue
+          const eff = effLayer(e, parent)
+          const vis = visible && (!visibleOnly || shown(eff))
+          const hit = matches(e)
+          const childId = hit ? undefined : e.blockTableRecord?.objectId
+          // a block with no occurrence inside is not walked
+          if (!hit && (!childId || !inside(childId, depth + 1, eff, false))) continue
+          const bt = hit ? undefined : fromMatrix4(e.blockTransform.elements)
+          for (const off of arrayOffsets(e)) {
+            if (hit) {
+              const q = place(apply(xf, { x: e.position.x + off.x, y: e.position.y + off.y }))
+              if (q && inBox(q)) {
+                all++
+                if (vis) count++
+              }
+            } else walkIn(childId!, compose(xf, compose([1, 0, 0, 1, off.x, off.y], bt!)), depth + 1, eff, vis, place)
+          }
+        }
+      }
+      for (const spaceId of spaces) {
+        const inModel = spaceId !== layoutId
+        if (inModel && !mappers.length) continue
+        walkIn(spaceId, IDENTITY, 0, undefined, true, inModel ? throughViewport : onSheet)
+      }
+    }
+    return { count, instances, name: target, hidden: Math.max(0, all - count), names: [...names] }
+  }
+
+  // ------------------------------------------------------------------ linework (room by click)
+  linework(box: Box, opts: { layers?: readonly string[]; max?: number } = {}): LineworkPart[] {
+    if (!this._isOpen) return []
+    const bt = this.db.tables.blockTable
+    const layoutId = this.activeLayoutId()
+    const space = bt.getIdAt(layoutId)
+    if (!space) return []
+    const max = opts.max ?? 60000
+    const only = opts.layers?.length ? new Set(opts.layers.map(l => l.toLowerCase())) : undefined
+    const shown = this.layerShown()
+    const out: LineworkPart[] = []
+    const touches = (b: Box | null) => !!b && b.minX <= box.maxX && b.maxX >= box.minX && b.minY <= box.maxY && b.maxY >= box.minY
+    // `map` — model → sheet through a viewport, whose frame `clip` is
+    const walk = (btr: NonNullable<typeof space>, xf: Affine | undefined, depth: number, parent: string | undefined, map?: (q: Pt) => Pt, clip?: Box) => {
+      if (depth > MAX_NESTING) return
+      const X = xf ? (q: Pt) => apply(xf, q) : undefined
+      const T = X && map ? (q: Pt) => map(X(q)) : (X ?? map ?? ((q: Pt) => q))
+      for (const e of btr.newIterator()) {
+        if (out.length >= max) return
+        const eff = e.layer === '0' && parent !== undefined ? parent : e.layer
+        if (!shown(eff)) continue
+        if (e instanceof AcDbBlockReference) {
+          const child = e.blockTableRecord
+          if (!child || !touches(boxFrom(e, T))) continue
+          walk(child, compose(xf ?? IDENTITY, fromMatrix4(e.blockTransform.elements)), depth + 1, eff, map, clip)
+          continue
+        }
+        if (only && !only.has(eff.toLowerCase())) continue
+        if (!(e instanceof AcDbLine || e instanceof AcDbPolyline || e instanceof AcDb2dPolyline || e instanceof AcDbArc || e instanceof AcDbCircle)) continue
+        if (!touches(boxFrom(e, T))) continue
+        const g = this.geometryOf(e, X, map)
+        if (g && (g.kind === 'curve' || g.kind === 'arc' || g.kind === 'circle')) out.push(clip ? { geo: g, clip } : { geo: g })
+      }
+    }
+    walk(space, undefined, 0, undefined)
+    // a paper sheet: the plan seen through its viewports, cut at their frames — which bound it as well
+    const modelId = this.view.modelSpaceBtrId
+    const model = modelId && modelId !== layoutId ? bt.getIdAt(modelId) : undefined
+    if (model)
+      for (const v of this.viewports()) {
+        if (out.length >= max) break
+        if (!touches(v.frame)) continue
+        const m = this.viewportMapper(v.id)
+        if (!m) continue
+        out.push({ geo: { kind: 'curve', vertices: boxLoop(v.frame).map(q => ({ ...q, bulge: 0 })), closed: true } })
+        walk(model, undefined, 0, undefined, m.map, v.frame)
+      }
+    return out
+  }
+}
+
+// ---------------------------------------------------------------- helpers
+
+/** MINSERT: a block reference with rows × columns stands for that many copies. */
+function arrayMultiplier(e: AcDbBlockReference): number {
+  return Math.max(1, e.columnCount || 1) * Math.max(1, e.rowCount || 1)
+}
+
+/** MINSERT: where its copies are, as offsets from its insertion point in the space holding it ([0,0] for one insert). */
+function arrayOffsets(e: AcDbBlockReference): Pt[] {
+  const cols = Math.max(1, e.columnCount || 1)
+  const rows = Math.max(1, e.rowCount || 1)
+  if (cols * rows === 1) return [{ x: 0, y: 0 }]
+  const c = Math.cos(e.rotation || 0)
+  const s = Math.sin(e.rotation || 0)
+  const out: Pt[] = []
+  for (let r = 0; r < rows; r++)
+    for (let k = 0; k < cols; k++) {
+      const dx = k * (e.columnSpacing || 0)
+      const dy = r * (e.rowSpacing || 0)
+      out.push({ x: c * dx - s * dy, y: s * dx + c * dy })
+    }
+  return out
+}
+
+/** LWPOLYLINE vertices with bulges. mlightcad keeps them in the geometry object. */
+function polylineVertices(pl: AcDbPolyline): BulgeVertex[] {
+  const geo = (pl as unknown as { _geo?: { vertices?: { x: number; y: number; bulge?: number }[] } })._geo
+  if (geo?.vertices?.length) return geo.vertices.map(v => ({ x: v.x, y: v.y, bulge: v.bulge ?? 0 }))
+  const out: BulgeVertex[] = []
+  for (let i = 0; i < pl.numberOfVertices; i++) {
+    const p = pl.getPoint2dAt(i)
+    out.push({ x: p.x, y: p.y, bulge: 0 })
+  }
+  return out
+}
+
+/**
+ * The value of a dimension seen through a transform (block insert, xref, sheet viewport). Angles do not
+ * change; a length scales with a uniform scale, and under a non-uniform one along the dimension's own
+ * direction (aligned: between its definition points; rotated: along its rotation). Other dimensions
+ * under a non-uniform scale: the mean scale (an approximation).
+ */
+function dimensionThrough(e: AcDbDimension, value: number, T: (p: Pt) => Pt, sim: { scale: number } | null): number {
+  if (e instanceof AcDb3PointAngularDimension) return value
+  if (sim) return value * sim.scale
+  if (e instanceof AcDbAlignedDimension) {
+    const p1 = e.xLine1Point
+    const p2 = e.xLine2Point
+    const dir =
+      e instanceof AcDbRotatedDimension ? { x: Math.cos(e.rotation), y: Math.sin(e.rotation) } : { x: p2.x - p1.x, y: p2.y - p1.y }
+    const len = Math.hypot(dir.x, dir.y)
+    if (len > 0) {
+      const u = { x: dir.x / len, y: dir.y / len }
+      // the measured span along the direction, before and after the transform
+      const before = Math.abs((p2.x - p1.x) * u.x + (p2.y - p1.y) * u.y)
+      const a = T(p1)
+      const b = T(p2)
+      const o = T({ x: 0, y: 0 })
+      const d = T(u)
+      const du = { x: d.x - o.x, y: d.y - o.y }
+      const dl = Math.hypot(du.x, du.y)
+      const after = dl > 0 ? Math.abs(((b.x - a.x) * du.x + (b.y - a.y) * du.y) / dl) : 0
+      if (before > 0 && after > 0) return (value * after) / before
+    }
+  }
+  return value * Math.sqrt(areaScale(T))
+}
+
+/** Tessellation of ellipses (circles and arcs under a non-uniform scale): area error below 0.01 %. */
+const FINE_SEGMENTS = 256
+const FINE_STEP = Math.PI / 128
+
+function areaScale(T: (p: Pt) => Pt): number {
+  const o = T({ x: 0, y: 0 })
+  const ex = T({ x: 1, y: 0 })
+  const ey = T({ x: 0, y: 1 })
+  return Math.abs((ex.x - o.x) * (ey.y - o.y) - (ex.y - o.y) * (ey.x - o.x))
+}
+
+function inBox(p: Pt, b: Box): boolean {
+  const tx = (b.maxX - b.minX) * 0.01 + 1e-9
+  const ty = (b.maxY - b.minY) * 0.01 + 1e-9
+  return p.x >= b.minX - tx && p.x <= b.maxX + tx && p.y >= b.minY - ty && p.y <= b.maxY + ty
+}
+
+/**
+ * Extents of an entity in its own block coordinates. Computing them for a block reference walks
+ * its whole definition, so they are cached: the viewer does not edit drawings.
+ */
+let extentsCache = new WeakMap<AcDbEntity, { min: Pt; max: Pt } | null>()
+/** Block contents changed (an xref was loaded): extents of inserts must be recomputed. */
+function resetExtentsCache(): void {
+  extentsCache = new WeakMap()
+}
+function localExtents(e: AcDbEntity): { min: Pt; max: Pt } | null {
+  if (extentsCache.has(e)) return extentsCache.get(e)!
+  let res: { min: Pt; max: Pt } | null = null
+  try {
+    const ext = (e as unknown as { geometricExtents?: { min: Pt; max: Pt; isEmpty?: () => boolean } }).geometricExtents
+    if (ext && !ext.isEmpty?.() && Number.isFinite(ext.min.x)) res = { min: { x: ext.min.x, y: ext.min.y }, max: { x: ext.max.x, y: ext.max.y } }
+  } catch {
+    res = null
+  }
+  extentsCache.set(e, res)
+  return res
+}
+
+function boxFrom(e: AcDbEntity, T: (p: Pt) => Pt): Box | null {
+  const ext = localExtents(e)
+  if (!ext) return null
+  const pts = [
+    T({ x: ext.min.x, y: ext.min.y }),
+    T({ x: ext.max.x, y: ext.min.y }),
+    T({ x: ext.max.x, y: ext.max.y }),
+    T({ x: ext.min.x, y: ext.max.y })
+  ]
+  return {
+    minX: Math.min(...pts.map(p => p.x)),
+    minY: Math.min(...pts.map(p => p.y)),
+    maxX: Math.max(...pts.map(p => p.x)),
+    maxY: Math.max(...pts.map(p => p.y))
+  }
+}
+
+function boxLoop(b: Box): Pt[] {
+  return [
+    { x: b.minX, y: b.minY },
+    { x: b.maxX, y: b.minY },
+    { x: b.maxX, y: b.maxY },
+    { x: b.minX, y: b.maxY }
+  ]
+}
+
+function unionBox(a: Box | null, b: Box | null): Box | null {
+  if (!a) return b
+  if (!b) return a
+  return { minX: Math.min(a.minX, b.minX), minY: Math.min(a.minY, b.minY), maxX: Math.max(a.maxX, b.maxX), maxY: Math.max(a.maxY, b.maxY) }
+}
+
+/**
+ * How well a geometry matches the cursor: tier 0 — its curve passes within the aperture
+ * (d = distance to it); tier 1 — the cursor is inside a closed shape (a = its area, smaller wins);
+ * tier 2 — only nearby.
+ */
+function proximity(g: CadGeometry, p: Pt, tol: number): { tier: number; d: number; a: number } {
+  const boxDist = (b: Box) => Math.hypot(Math.max(b.minX - p.x, 0, p.x - b.maxX), Math.max(b.minY - p.y, 0, p.y - b.maxY))
+  const boxArea = (b: Box) => (b.maxX - b.minX) * (b.maxY - b.minY)
+  switch (g.kind) {
+    case 'curve': {
+      const pts = tessellateBulgePolyline(g.vertices, g.closed)
+      let d = Infinity
+      const n = pts.length
+      for (let i = 0; i + 1 < n + (g.closed ? 1 : 0); i++) d = Math.min(d, pointSegmentDistance(p, pts[i], pts[(i + 1) % n]))
+      if (n === 1) d = Math.hypot(p.x - pts[0].x, p.y - pts[0].y)
+      if (d <= tol) return { tier: 0, d, a: 0 }
+      if (g.closed && n > 2 && pointInPolygon(p, pts)) return { tier: 1, d: 0, a: polygonArea(pts) }
+      return { tier: 2, d, a: 0 }
+    }
+    case 'circle': {
+      const r = Math.hypot(p.x - g.center.x, p.y - g.center.y)
+      const d = Math.abs(r - g.radius)
+      if (d <= tol) return { tier: 0, d, a: 0 }
+      return r < g.radius ? { tier: 1, d: 0, a: Math.PI * g.radius * g.radius } : { tier: 2, d, a: 0 }
+    }
+    case 'arc': {
+      const ang = Math.atan2(p.y - g.center.y, p.x - g.center.x)
+      const sweep = arcSweep(g.start, g.end)
+      const rel = normAngle(ang - g.start)
+      const onArc = rel <= sweep
+      const r = Math.hypot(p.x - g.center.x, p.y - g.center.y)
+      const end = (t: number) => Math.hypot(p.x - (g.center.x + g.radius * Math.cos(t)), p.y - (g.center.y + g.radius * Math.sin(t)))
+      const d = onArc ? Math.abs(r - g.radius) : Math.min(end(g.start), end(g.end))
+      return { tier: d <= tol ? 0 : 2, d, a: 0 }
+    }
+    case 'region': {
+      const b = boxOfLoops(g.loops)
+      if (!b) return { tier: 2, d: Infinity, a: 0 }
+      const d = boxDist(b)
+      return d === 0 ? { tier: 1, d: 0, a: g.area || boxArea(b) } : { tier: 2, d, a: 0 }
+    }
+    case 'dimension':
+    case 'block':
+    case 'other': {
+      // texts, dimensions, splines…: thin or small — near / on their box counts as on the object
+      const d = boxDist(g.box)
+      return d <= tol ? { tier: 0, d, a: boxArea(g.box) } : { tier: 2, d, a: 0 }
+    }
+  }
+}
+
+function boxOfLoops(loops: Pt[][]): Box | null {
+  let b: Box | null = null
+  for (const l of loops) for (const q of l) b = unionBox(b, { minX: q.x, minY: q.y, maxX: q.x, maxY: q.y })
+  return b
+}
+
+/** What the view rotation needs of mlightcad's layout view (its camera, flyTo) and the hook it adds. */
+interface LayoutViewLike {
+  layoutBtrId: string
+  internalCamera: {
+    up: { set(x: number, y: number, z: number): unknown }
+    rotation: { set(x: number, y: number, z: number): unknown }
+    updateProjectionMatrix(): void
+    updateMatrixWorld(): void
+  }
+  flyTo(point: { x: number; y: number }, scale?: number): void
+  __qlTurn?: () => void
+}

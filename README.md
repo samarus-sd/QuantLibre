@@ -1,0 +1,58 @@
+# QuantLibre
+
+**Browser-based DWG/DXF viewer and quantity takeoff for Quantity Surveying.**
+Open a drawing → measure areas, lengths and counts → organise them in groups and zones → track drawing revisions → export.
+
+QuantLibre runs entirely in the browser: drawings are parsed and rendered locally (WebAssembly + WebGL) and, together with projects, are stored only in the browser's IndexedDB. There is no backend, no account and no upload.
+
+> **Status:** early development (`0.x`). Data formats may still change.
+
+## Features
+
+- **Drawings** — DWG (R14–2018, via LibreDWG) and DXF; model space and paper layouts; external references (nested ones too) resolved from files you add; hierarchical drawing tree with folders and short names; duplicate detection by SHA-256.
+- **Measuring** — areas, lengths, counts and volumes by points (with object snap: end, middle, centre, quadrant, intersection, perpendicular, tangent, nearest, insertion; ortho and polar) or by picking objects, including nested blocks and objects seen through paper viewports; cut-outs (holes and notches) in areas; heights and widths giving wall areas, volumes and perimeters; room by click (experimental); copy and paste of measurements; a check of overlapping areas; "All such blocks" counts every visible insertion of a block (dynamic blocks with all their states); sheet calibration.
+- **Editing** — drag measurement points, insert a point by dragging a side's middle, delete a point; undo/redo with a persistent history.
+- **Groups and zones** — measurement groups (area, length, count with marker shapes, volume) in folders; templates of groups and zone lists shared by the projects of a browser, groups from CSV; zone categories (e.g. floor, room) with per-drawing default or locked zones, required categories and multi-zone filters.
+- **Revisions** — replace a drawing with a new revision; QuantLibre compares the versions object by object, highlights added / changed / deleted objects and flags the measurements they touch; every measurement must be accepted again before it counts in the totals. Project releases keep a snapshot of the totals.
+- **Workbook** — priced rows (code, description, quantity, unit, rate, amount) in levels, quantities taken from groups with a zone filter and recalculated by themselves; formulas and project variables, group formulas (kg/m × length); a Check panel listing what can make the quantities wrong.
+- **Output** — Excel reports (`.xlsx`, one at a time with the columns you choose: the workbook with live formulas, quantities by groups optionally by zones, measurements to check); a client's bill of quantities (`.xlsx`) filled in with only its quantity cells changed; computed quantities as JSON for other programs; an error log.
+- **Exchange** — project package `.quantlibre` (project plus optionally its drawings), JSON project export/import, quantities as CSV; the project, package and quantities formats are described by [JSON Schemas](docs/FORMAT.md).
+- **Languages** — English, Español, Русский; switch at runtime.
+
+See the [User Guide](docs/USER-GUIDE.md) for details.
+
+## Running locally
+
+Requirements: [Node.js](https://nodejs.org/) 22 or newer and npm.
+
+```sh
+npm ci
+npm run dev          # http://127.0.0.1:5180
+```
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [User Guide](docs/USER-GUIDE.md) | How to use the application |
+| [File formats](docs/FORMAT.md) | Project, package and quantities files; JSON Schemas |
+| [Security](SECURITY.md) | How data is kept, how to report a vulnerability |
+
+## Privacy
+
+- Drawings and projects never leave the browser. The only network requests are the application files and, unless disabled, font files from the font repository.
+- No analytics, no cookies, no third-party scripts.
+- Clearing the site data in the browser deletes the projects: use project packages as backups.
+
+## Licensing
+
+| Component | License |
+|---|---|
+| QuantLibre source code | *to be decided* — see below |
+| mlightcad viewer, renderer and data model | MIT |
+| LibreDWG (DWG parser, via `@mlightcad/libredwg-converter`) | **GPL-3.0** |
+| three.js, immer, fflate, lodash-es | MIT |
+| polygon-clipping (cut-outs, overlaps) and its dependency splaytree | MIT |
+| robust-predicates (dependency of polygon-clipping) | Unlicense |
+
+As long as the bundled DWG parser is LibreDWG, the distributed application as a whole is subject to the GPL-3.0. The parser is isolated in `src/cad/mlightcad/parsers.ts` and can be replaced. Icons are drawn after [Lucide](https://lucide.dev) shapes (ISC).

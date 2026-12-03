@@ -1,0 +1,31 @@
+diff --git a/node_modules/@mlightcad/mtext-renderer/dist/index.js b/node_modules/@mlightcad/mtext-renderer/dist/index.js
+index bd7037e..2023516 100644
+--- a/node_modules/@mlightcad/mtext-renderer/dist/index.js
++++ b/node_modules/@mlightcad/mtext-renderer/dist/index.js
+@@ -29485,7 +29485,7 @@ class Qi {
+     let n = e;
+     this._options.removeFontExtension && (n = e.replace(/\.(ttf|otf|woff|shx)$/, "")), this._currentContext.fontFace.family = this.fontManager.findAndReplaceFont(n), this.calcuateLineParams(), this._currentContext.blankWidth = this.calculateBlankWidthForFont(
+       this._currentContext.fontFace.family,
+-      this.currentLayoutFontSize
++      this.currentFontSize
+     );
+   }
+   /**
+@@ -29498,7 +29498,7 @@ class Qi {
+       this.currentFont
+     );
+     const n = e || this.defaultFontSize || this.textStyle.fixedTextHeight;
+-    this._currentContext.fontSize = n * this._currentContext.fontScaleFactor * this._currentContext.fontSizeScaleFactor;
++    this._currentContext.fontSize = n * this._currentContext.fontScaleFactor * this._currentContext.fontSizeScaleFactor, this._currentContext.blankWidth = this.calculateBlankWidthForFont(this.currentFont, this._currentContext.fontSize);
+   }
+   /**
+    * Returns whether a shape contributes visible stroke or mesh geometry for rendering.
+@@ -29710,7 +29710,7 @@ class Qi {
+         this.translateMeshGlyphPlacements(f.placements, l, 0), u.has(f.owner) || (i(f.owner, l), u.add(f.owner));
+       });
+     }, o = () => {
+-      const l = Number.isFinite(this.maxLineWidth) ? this._currentLeftMargin - r.min.x : this._currentLeftMargin;
++      const l = this._currentLeftMargin;
+       a(l);
+     };
+     switch (this.currentHorizontalAlignment === Oe.DEFAULT ? this._options.horizontalAlignment : this.currentHorizontalAlignment) {

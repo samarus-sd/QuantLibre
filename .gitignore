@@ -1,0 +1,85 @@
+# ---------------------------------------------------------------------------
+# Dependencies and build output
+# ---------------------------------------------------------------------------
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+.vite/
+.vitest/
+coverage/
+
+# ---------------------------------------------------------------------------
+# Local configuration and secrets — never commit
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.local
+.vercel/
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+id_rsa*
+id_ed25519*
+credentials*.json
+secrets*.json
+service-account*.json
+
+# ---------------------------------------------------------------------------
+# Drawings, projects and other customer data — never commit
+# (keep local samples in samples-local/; tests use synthetic data only)
+# ---------------------------------------------------------------------------
+samples-local/
+*.dwg
+*.DWG
+*.dxf
+*.DXF
+*.dwf
+*.dwfx
+*.rvt
+*.ifc
+*.pdf
+*.quantlibre
+*.quantlibre.json
+*.qslibre.json
+*-quantities.csv
+
+# Internal documents (developer docs, changelog, dev log, plans): kept local, never published —
+# only the user documentation is in the repository
+docs-ru/
+
+# Fonts added locally for the "this browser only" font source
+public/local-assets/fonts/*
+!public/local-assets/fonts/fonts.json
+
+# ---------------------------------------------------------------------------
+# Logs and temporary files
+# ---------------------------------------------------------------------------
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tmp
+*.bak
+*.orig
+*.swp
+
+# ---------------------------------------------------------------------------
+# Editors, OS and assistant tooling
+# ---------------------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+.claude/
+CLAUDE.local.md
