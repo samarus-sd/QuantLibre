@@ -59,8 +59,8 @@ export class Commands {
     void c.run?.()
   }
 
-  /** Menu entry for a command (context menus, "File" menu). */
-  item(id: string): MenuEntry {
+  /** Menu entry for a command (context menus, "File" menu). A drop-down command opens its menu at `anchor`. */
+  item(id: string, anchor?: HTMLElement): MenuEntry {
     const c = this.map.get(id)
     if (!c) throw new Error(`command ${id}`)
     return {
@@ -69,7 +69,8 @@ export class Commands {
       keys: c.keys,
       checked: c.checked ? c.checked() : undefined,
       disabled: !this.isEnabled(id),
-      run: () => this.run(id)
+      submenu: c.menu ? true : undefined,
+      run: () => this.run(id, anchor)
     }
   }
 

@@ -48,6 +48,8 @@ QuantLibre runs entirely in your browser. There is no server to install, no regi
 - The project name and the open drawing.
 - Language selector, keyboard shortcut list, and ribbon collapse (Ctrl+F1, or double-click a tab).
 
+On a narrow window the tabs scroll sideways (mouse wheel over them).
+
 **Ribbon tabs**
 
 | Tab | Purpose |
@@ -59,13 +61,15 @@ QuantLibre runs entirely in your browser. There is no server to install, no regi
 | Revisions | New revision, comparison, review of measurements, releases |
 | Project | Projects list, rename, undo history, import and export, package, CSV |
 
-Large buttons, stacks of small buttons and drop-down menus (colour, marker, snap modes) are grouped under captions. A command that is unavailable is greyed out and its tooltip explains why, for example "Open a drawing first". Tooltips also show the key.
+Large buttons, stacks of small buttons and drop-down menus (colour, marker, snap modes, **More**) are grouped under captions. A command that is unavailable is greyed out and its tooltip explains why, for example "Open a drawing first". Tooltips also show the key.
+
+The ribbon fits the width of the window. When a tab does not fit, small buttons lose their labels first (from the right-hand groups), then whole groups fold into one button with the group's name that opens a menu of the same commands, and on a very narrow window the large buttons lose their labels too. Every command stays one click away; tooltips keep the names.
 
 **Panels**
 
 - **Drawings** (left, top): a tree of the drawings of the project, with folders. Under the open drawing you see its sheets (Model and layouts).
 - **Measurement groups** (left, bottom): a tree of groups with folders. The properties of a group open in a small window (see [Groups](#5-measurement-groups)).
-- **Drawing view** (centre): the drawing, with a banner above it when something needs attention (missing drawings, missing external references, an older revision shown).
+- **Drawing view** (centre): the drawing, with the view toolbar at its right edge (select, pan, window, fit, zoom, rotate, [tape measure](#tape-measure), layers, background) and a banner above it when something needs attention (missing drawings, missing external references, an older revision shown).
 - **Measurements** (bottom): the table of measurements of the active group or folder, with the zone filter above it, the **Zones** tab (totals by zone) and **Details** on the right (the open drawing and the selected measurements).
 - **Notification bell** (on the drawing, bottom right): messages that stay while their cause lasts — missing fonts, a scale not checked, measurements in a region not to scale, scale regions whose viewport is gone, drawings of the project missing in this browser, changes that could not be saved. A message goes by itself when the cause is fixed; closing it hides it until it changes or another drawing is opened.
 - **Status bar**: messages (with "Undo" after a deletion), the open drawing and its revision, the sheet (with its multiplier and the turn of the view), the scale a measurement would get under the cursor (of the scale region there, or of the sheet), cursor coordinates in metres, font status, key hints for the current tool and the storage used.
@@ -213,12 +217,12 @@ A group can have a **height** and a length group a **width** (metres). They give
 | Count | length (count × height: columns, risers) | — |
 | Volume | the depth of every measurement | — |
 
-An area or a volume always shows its **perimeter** (cut-outs included) and a volume its **base area**. A measurement can have its own height or width (Details, or **Height / width…** in the Measure tab and the row's menu); empty means the group's. Multipliers apply to derived quantities as they do to the quantity. The group total in the tree lists the derived totals in its tooltip; Details of a group without a selected measurement lists them too.
+An area or a volume always shows its **perimeter** (cut-outs included) and a volume its **base area**. A measurement can have its own height or width (Details, or **Height / width…** in Measure tab → **More** and the row's menu); empty means the group's. Multipliers apply to derived quantities as they do to the quantity. The group total in the tree lists the derived totals in its tooltip; Details of a group without a selected measurement lists them too.
 
 ### Copying a group and templates
 
-- **Copy group…** (group menu, Measure tab) makes a copy of a group — name with "(copy)", colour, marker, height and width — with or without its measurements.
-- **Templates…** (Project or Measure tab) keeps standard groups (with their folders, colours, markers, heights) and zone lists in this browser for all its projects. **Save** makes one of the current project; **Apply** adds to the project only what it does not have yet (groups by folder, name and kind; zone lists and zones by name) as one undo step. A template marked **New projects** is applied to every new project. Templates can be exported and imported as files to share them.
+- **Copy group…** (group menu, Measure tab → **More**) makes a copy of a group — name with "(copy)", colour, marker, height and width — with or without its measurements.
+- **Templates…** (Project tab, or Measure tab → **More**) keeps standard groups (with their folders, colours, markers, heights) and zone lists in this browser for all its projects. **Save** makes one of the current project; **Apply** adds to the project only what it does not have yet (groups by folder, name and kind; zone lists and zones by name) as one undo step. A template marked **New projects** is applied to every new project. Templates can be exported and imported as files to share them.
 - **Groups from CSV…** adds groups listed in a CSV file. A header row names the columns — name, kind, folder, colour, height, width, in English, Spanish or Russian — or, without a header, they come in that order. The kind can be a word (`area`, `площадь`…) or a unit (`m²`, `m`, `pcs`, `m3`); a folder is a path `Finishes\Floors`. The window shows what was read and which rows were not; groups the project already has stay as they are.
 
 ### Colours
@@ -317,13 +321,13 @@ Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works 
 
 Two areas of one group lying over each other count the same floor twice. When a new area (or a pasted or found room) overlaps another of its group, the status bar says by how much, with **Show**. **Check overlaps** (Measure tab) lists every overlap of the groups shown in the table (of all groups when none is shown) and hatches them red on the drawing until you switch it off; **Show** in the list opens the sheet with the pair selected.
 
-### Ruler
+### Tape measure
 
-**Ruler** (key **D**; Home and Measure tabs) measures a distance on the drawing without saving anything, and needs no group. Click points; **Enter** or a right click ends it and the status bar shows the length and the number of segments. The last length stays on the drawing, dashed, until the next one is ended or the tool stops (**Esc**). Shift at the first point gives the perimeter of a rectangle. The scale is the one a measurement in that place would get (its scale region, else the sheet). The ruler works on an earlier revision too.
+**Tape measure** (key **D**; the button on the view toolbar at the right edge of the drawing) measures a distance on the drawing without saving anything, and needs no group. Click points; **Enter** or a right click ends it and the status bar shows the length and the number of segments. The last length stays on the drawing, dashed, until the next one is ended or the tool stops (**Esc**). Shift at the first point gives the perimeter of a rectangle. The scale is the one a measurement in that place would get (its scale region, else the sheet). The tape measure works on an earlier revision too.
 
 ### Snap
 
-Object snap is toggled with **F3** (group **Snap** on the Measure tab). Modes: End, Mid (including arc segments), Center, Quadrant, Intersection, Perpendicular, Tangent, Nearest, Insertion. The defaults are End, Mid and Center. Pick modes in **Snap modes**; enabling more modes can be slower on large drawings. A marker shows the snap point as you move.
+Object snap is toggled with **F3** (group **Snap** on the Measure tab). Modes: End, Mid (including arc segments), Center, Quadrant, Intersection, Perpendicular, Tangent, Nearest, Insertion. The defaults are End, Mid and Center. Pick modes in **Snap modes** (Measure tab, or the arrow next to Snap on the Home tab); enabling more modes can be slower on large drawings. A marker shows the snap point as you move.
 
 - **Perpendicular** — the foot of the perpendicular from the last point of the figure to a line, an arc or a circle; **Tangent** — the tangent point from the last point to an arc or a circle. Both need a last point (from the second point on).
 - **Ortho** (**F8**) keeps the next point straight across or along from the last one; **Polar** (**F10**) keeps it on directions in steps of an angle (15° by default; **Polar angle** sets 5°–90°). A dashed guide shows the direction. An object snap wins over ortho and polar. The status bar shows which is on; both are kept in this browser.
@@ -379,7 +383,7 @@ When a length or area is refused because it lies in a region that is not to scal
 
 The same thing measured once can count several times: a typical room, identical floors drawn on one sheet. Give it a multiplier instead of measuring it again.
 
-- **A measurement**: select it (or several) and type the multiplier in the *Multiplier* field of Details, or use **Multiplier…** (Measure tab, the row's menu).
+- **A measurement**: select it (or several) and type the multiplier in the *Multiplier* field of Details, or use **Multiplier…** (Measure tab → **More**, the row's menu).
 - **A drawing**: **Multiplier of the drawing…** in the drawing's menu (or Drawings tab → **Multiplier**). Every measurement on it counts that many times.
 - **A sheet**: **Multiplier of the sheet…** in the menu of the sheet under the drawing. It applies on top of the drawing's.
 
@@ -617,7 +621,7 @@ A formula that refers to itself through other formulas, divides by zero or uses 
 
 **Variables** (workbook toolbar, Project tab) are named values used by formulas: a name, a number or a formula, a unit and a note — for example `thickness = 0,2` m or `steel = 7,85` kg/m.
 
-**Group formula.** A group can work out its own quantity from what was measured: **Formula…** in the group's context menu (or on the Measure tab) — for example `qty * 7.85` with the unit *kg* gives the weight of steel measured as a length, `baseArea * 0.2` the volume of a screed. The window shows the result as you type. A group with a formula shows its result where its quantity is used: in workbook rows linked to it, in `{Group name}`, in the Excel report and in the quantities file; the measured total stays in the groups tree and the table.
+**Group formula.** A group can work out its own quantity from what was measured: **Formula…** in the group's context menu (or Measure tab → **More**) — for example `qty * 7.85` with the unit *kg* gives the weight of steel measured as a length, `baseArea * 0.2` the volume of a screed. The window shows the result as you type. A group with a formula shows its result where its quantity is used: in workbook rows linked to it, in `{Group name}`, in the Excel report and in the quantities file; the measured total stays in the groups tree and the table.
 
 ### Check panel
 
@@ -670,7 +674,7 @@ Press **?** in the application for the full list.
 | N | Manual value |
 | X | Cut-out |
 | R | Room by click |
-| D | Ruler |
+| D | Tape measure |
 | F | Fit (show everything) |
 | + / − | Zoom in / out |
 | Z | Zoom window |

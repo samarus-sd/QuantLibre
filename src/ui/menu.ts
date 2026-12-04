@@ -10,6 +10,8 @@ export interface MenuItem {
   checked?: boolean
   disabled?: boolean
   danger?: boolean
+  /** The item opens another menu (an arrow on the right). */
+  submenu?: boolean
   run: () => void
 }
 export type MenuEntry = MenuItem | 'sep' | { header: string }
@@ -52,7 +54,8 @@ export function openMenu(at: HTMLElement | { x: number; y: number }, entries: Me
       h('span', { class: 'menu-check' }, e.checked ? '✓' : ''),
       ico,
       h('span', { class: 'menu-label' }, e.label),
-      e.keys ? h('span', { class: 'menu-keys' }, e.keys) : null
+      e.keys ? h('span', { class: 'menu-keys' }, e.keys) : null,
+      e.submenu ? icon('chevronRight', 'ico xs menu-sub') : null
     )
     if (e.checked !== undefined) b.setAttribute('aria-checked', String(e.checked))
     items.push(b)

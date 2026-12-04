@@ -77,6 +77,7 @@ import { calcFor } from '../core/workbook'
 import { type CheckIssue, projectChecks } from '../core/checks'
 import { projectXlsx, type ReportKind } from '../core/report'
 import { quantitiesJson } from '../core/quantities'
+import { installRibbonFit, ribbonButton, ribbonGroup } from './ribbon'
 import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, rulerTool, setPasteSource, workAreaTool } from '../app/tools'
 import type { XrefFileSource } from '../cad/engine'
 
@@ -349,6 +350,14 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   const cmds = new Commands()
   const needDrawing = () => (open() ? undefined : ('why.openDrawing' as MessageKey))
   const nav = (c: Omit<Command, 'enabled' | 'disabledTip'>): Command => ({ ...c, enabled: open, disabledTip: needDrawing })
+  /** "More" drop-down: other commands of a ribbon group ('-' — a separator). */
+  const more = (id: string, tip: MessageKey, ids: string[]): Command => ({
+    id,
+    label: 'cmd.more',
+    tip,
+    icon: 'more',
+    menu: () => ids.map(x => (x === '-' ? 'sep' : cmds.item(x)))
+  })
   const toggleTool = (id: string) => void (tools.activeId === id ? tools.stop() : tools.start(id))
 
   cmds.add(
@@ -624,7 +633,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     { id: 'ms.byPoints', label: 'cmd.byPoints', tip: 'cmd.byPoints.tip', icon: 'area', run: () => setMode('points'), checked: () => session.state.mode === 'points' },
     { id: 'ms.byRect', label: 'cmd.byRect', tip: 'cmd.byRect.tip', icon: 'rectangle', run: () => setMode('rect'), checked: () => session.state.mode === 'rect' },
     { id: 'ms.byObject', label: 'cmd.byObject', tip: 'cmd.byObject.tip', icon: 'pointer', run: () => setMode('object'), checked: () => session.state.mode === 'object' },
-    nav({ id: 'ms.ruler', label: 'cmd.ruler', tip: 'cmd.ruler.tip', icon: 'ruler', keys: 'D', run: () => toggleTool('ruler'), checked: () => tools.activeId === 'ruler' }),
+    nav({ id: 'ms.ruler', label: 'cmd.ruler', tip: 'cmd.ruler.tip', icon: 'tape', keys: 'D', run: () => toggleTool('ruler'), checked: () => tools.activeId === 'ruler' }),
     {
       id: 'ln.mergeAreas', edits: true,
       label: 'cmd.mergeAreas',
@@ -764,6 +773,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     // templates
     { id: 'tpl.manage', label: 'cmd.templates', tip: 'cmd.templates.tip', icon: 'template', run: () => openTemplates() },
     { id: 'grp.importCsv', edits: true, label: 'cmd.importGroupsCsv', tip: 'cmd.importGroupsCsv.tip', icon: 'import', run: () => pickGroupsCsv() },
+    // the rarer commands of a ribbon group, so that the Measure tab stays narrow
+    more('grp.more', 'cmd.moreGroups.tip', ['grp.newFolder', '-', 'grp.duplicate', 'tpl.manage', 'grp.importCsv', '-', 'grp.formula']),
+    more('ln.more', 'cmd.moreLines.tip', ['ln.multiplier', 'ln.dims', 'ln.editManual', '-', 'ln.copyBase', 'ln.goto', '-', 'zones.panel']),
     // ortho and polar
     { id: 'snap.ortho', label: 'cmd.ortho', tip: 'cmd.ortho.tip', icon: 'ortho', keys: 'F8', run: () => setOrtho(!session.state.ortho), checked: () => !!session.state.ortho },
     { id: 'snap.polar', label: 'cmd.polar', tip: 'cmd.polar.tip', icon: 'polar', keys: 'F10', run: () => setPolar(!session.state.polar), checked: () => !!session.state.polar },
@@ -798,7 +810,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       icon: 'magnet',
       menu: () => [
         { header: t('cmd.snapModes') },
-        ...UI_SNAP_MODES.map(m => ({ label: t(`snap.${m}`), icon: SNAP_ICON[m], checked: snapModes.includes(m), disabled: !session.state.snapOn, run: () => toggleSnapMode(m) })),
+        ...UI_SNAP_MODES.map(m => cmds.item(`snap.${m}`)),
         'sep',
         { label: t('snap.defaults'), run: () => setSnapModes([...DEFAULT_SNAP_MODES]) }
       ]
@@ -1112,6 +1124,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
 
   // ------------------------------------------------------------------ shell
   root.append(buildShell(cmds))
+  const fitRibbonNow = installRibbonFit($('#ribbon'))
   $('#wbView').append(wbPane.el)
   renderLogStatus()
   $('#cad').classList.toggle('mono', !!session.state.monochrome)
@@ -3778,6 +3791,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     document.documentElement.lang = l
     engine.setUiLocale?.(LOCALES[l].cad)
     translateStatic()
+    fitRibbonNow()
     renderAll()
     renderSnapStatus()
     renderFontStatus()
@@ -3819,8 +3833,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     document.querySelectorAll<HTMLElement>('#tabs button[data-tab]').forEach(x => {
       x.classList.toggle('active', x.dataset.tab === tab)
       x.setAttribute('aria-selected', String(x.dataset.tab === tab))
+      if (x.dataset.tab === tab) x.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     })
     document.querySelectorAll<HTMLElement>('#ribbon .panel').forEach(p => (p.hidden = p.dataset.tab !== tab))
+    fitRibbonNow()
     writeLs('quantlibre.ribbonTab', tab)
   }
   $('#tabs').addEventListener('click', e => {
@@ -3829,6 +3845,18 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (layout.ribbonMin) setLayout({ ribbonMin: false })
     showRibbonTab(b.dataset.tab!)
   })
+  // on a narrow window the tabs scroll: the mouse wheel scrolls them sideways
+  $('#tabs').addEventListener(
+    'wheel',
+    e => {
+      const el = e.currentTarget as HTMLElement
+      if (el.scrollWidth <= el.clientWidth || !e.deltaY) return
+      e.preventDefault()
+      // Firefox with a mouse reports lines (deltaMode 1, about 3 per notch), pages are rare (2)
+      el.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? el.clientWidth : 1)
+    },
+    { passive: false }
+  )
   $('#tabs').addEventListener('dblclick', e => {
     if ((e.target as HTMLElement).closest('button[data-tab]')) setLayout({ ribbonMin: !layout.ribbonMin })
   })
@@ -5725,11 +5753,11 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       body,
       h('div', { class: 'dlg-buttons' }, h('button', { type: 'button', class: 'btn', onclick: () => pop.close() }, t('cmd.close')))
     )
-    const button = document.querySelector<HTMLElement>('#ribbon .panel:not([hidden]) button[data-cmd="drw.zones"]')
-    const anchor = at ?? button ?? undefined
+    const button = ribbonButton('drw.zones')
+    const anchor = at ?? button
     const v = $('#view').getBoundingClientRect()
     const usable = anchor && (!(anchor instanceof HTMLElement) || anchor.offsetParent)
-    const pop = openPopover(usable ? anchor : new DOMRect(v.left + 16, v.top + 16, 0, 0), form, { side: usable ? side : 'below', label: t('cmd.drawingZones'), trigger: at ? undefined : (button ?? undefined) })
+    const pop = openPopover(usable ? anchor : new DOMRect(v.left + 16, v.top + 16, 0, 0), form, { side: usable ? side : 'below', label: t('cmd.drawingZones'), trigger: at ? undefined : button })
     render()
   }
 
@@ -5935,10 +5963,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     }
     const buttons = h('div', { class: 'dlg-buttons' })
     const form = h('div', { class: 'gpop srpop' }, h('div', { class: 'gpop-head' }, title), body, buttons)
-    const button = document.querySelector<HTMLElement>('#ribbon .panel:not([hidden]) button[data-cmd="drw.scaleRegions"]')
+    const button = ribbonButton('drw.scaleRegions')
     const v = $('#view').getBoundingClientRect()
-    const usable = button?.offsetParent
-    const pop = openPopover(usable ? button! : new DOMRect(v.left + 16, v.top + 16, 0, 0), form, { side: 'below', label: t('cmd.scaleRegions'), trigger: button ?? undefined })
+    const pop = openPopover(button ?? new DOMRect(v.left + 16, v.top + 16, 0, 0), form, { side: 'below', label: t('cmd.scaleRegions'), trigger: button })
     const unsub = store.subscribe(() => render())
     const prevClose = pop.close
     pop.close = () => {
@@ -6100,8 +6127,7 @@ function buildShell(cmds: Commands): HTMLElement {
     if ('split' in c) return cmds.split(c.split[0], c.split[1], 'big')
     return h('div', { class: 'stack' }, ...c.stack.map(x => (typeof x === 'string' ? cmds.button(x, 'small') : x)))
   }
-  const group = (g: RGroup) => h('div', { class: 'rgroup', role: 'group' }, h('div', { class: 'rbtns' }, ...g.ctls.map(ctl)), L(g.title, 'rcap'))
-  const snapGrid = h('div', { class: 'snapgrid' }, ...UI_SNAP_MODES.map(m => cmds.button(`snap.${m}`, 'small')))
+  const group = (g: RGroup) => ribbonGroup(cmds, g.title, g.ctls.map(ctl))
   const navigate: RGroup = { title: 'grp.navigation', ctls: [{ stack: ['nav.select', 'nav.pan', 'nav.window'] }, 'nav.fit', { stack: ['nav.zoomIn', 'nav.zoomOut', 'nav.zoomSel'] }, { stack: ['view.rotate'] }] }
   const layers: RGroup = { title: 'grp.layers', ctls: ['lay.panel', { stack: ['lay.showAll', 'lay.hideAll', 'lay.invert'] }, { stack: ['lay.hideClick', 'lay.isolateClick'] }] }
   const tabs: { id: string; label: MessageKey; groups: RGroup[] }[] = [
@@ -6112,7 +6138,7 @@ function buildShell(cmds: Commands): HTMLElement {
         { title: 'grp.drawing', ctls: ['drw.add', { stack: ['drw.newFolder', 'drw.missing', 'drw.rename'] }] },
         navigate,
         { title: 'grp.newGroup', ctls: ['grp.new.area', 'grp.new.length', 'grp.new.count', 'grp.new.volume'] },
-        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', 'ms.cutout', { stack: ['ms.byPoints', 'ms.byRect', 'ms.byObject'] }, { stack: [cmds.split('snap.toggle', 'snap.modes', 'small'), 'ms.ruler'] }] },
+        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', 'ms.cutout', { stack: ['ms.byPoints', 'ms.byRect', 'ms.byObject'] }, { stack: [cmds.split('snap.toggle', 'snap.modes', 'small')] }] },
         { title: 'grp.layers', ctls: ['lay.panel', { stack: ['lay.showAll', 'lay.invert', 'lay.hideClick'] }] },
         { title: 'grp.edit', ctls: [{ stack: [cmds.split('ed.undo', 'ed.undoMenu', 'small'), cmds.split('ed.redo', 'ed.redoMenu', 'small'), 'ed.deleteLines'] }, { stack: ['ln.copy', 'ln.paste'] }] }
       ]
@@ -6133,13 +6159,13 @@ function buildShell(cmds: Commands): HTMLElement {
       id: 'measure',
       label: 'tab.measure',
       groups: [
-        { title: 'grp.newGroup', ctls: ['grp.new.area', 'grp.new.length', 'grp.new.count', 'grp.new.volume', { stack: ['grp.newFolder', 'grp.rename', 'grp.delete'] }, { stack: ['grp.duplicate', 'tpl.manage', 'grp.importCsv'] }, { stack: ['grp.formula'] }] },
+        { title: 'grp.newGroup', ctls: ['grp.new.area', 'grp.new.length', 'grp.new.count', 'grp.new.volume', { stack: ['grp.rename', 'grp.delete', 'grp.more'] }] },
         { title: 'grp.style', ctls: ['grp.color', 'grp.marker'] },
-        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', { stack: ['ms.byPoints', 'ms.byRect', 'ms.byObject'] }, { stack: ['ms.finish', 'ms.undoPoint', 'ms.ruler'] }] },
+        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', { stack: ['ms.byPoints', 'ms.byRect', 'ms.byObject'] }, { stack: ['ms.finish', 'ms.undoPoint'] }] },
         { title: 'grp.areas', ctls: ['ms.cutout', 'ms.room', { stack: ['ln.mergeAreas', 'ln.removeCutouts'] }, { stack: ['ms.roomGap', 'ms.overlaps'] }] },
-        { title: 'grp.snap', ctls: ['snap.toggle', snapGrid, { stack: ['snap.ortho', 'snap.polar', 'snap.polarStep'] }] },
+        { title: 'grp.snap', ctls: ['snap.toggle', { stack: ['snap.modes', 'snap.ortho', 'snap.polar'] }, { stack: ['snap.polarStep'] }] },
         { title: 'grp.auto', ctls: ['ms.countSame', { stack: ['ms.countExact'] }] },
-        { title: 'grp.lines', ctls: [{ stack: ['ln.move', 'ln.multiplier', 'ln.dims'] }, { stack: ['ln.copy', 'ln.copyBase', 'ln.paste'] }, { stack: ['ed.deleteLines', 'nav.zoomSel', 'ln.goto'] }, { stack: ['ln.editManual', 'zones.panel', 'ed.undo'] }] }
+        { title: 'grp.lines', ctls: [{ stack: ['ln.move', 'ln.copy', 'ln.paste'] }, { stack: ['ed.deleteLines', 'nav.zoomSel', 'ln.more'] }] }
       ]
     },
     {
@@ -6237,6 +6263,8 @@ function buildShell(cmds: Commands): HTMLElement {
         cmds.button('nav.zoomIn', 'icon'),
         cmds.button('nav.zoomOut', 'icon'),
         cmds.button('view.rotate', 'icon'),
+        h('span', { class: 'sep' }),
+        cmds.button('ms.ruler', 'icon'),
         h('span', { class: 'sep' }),
         cmds.button('lay.panel', 'icon'),
         cmds.button('view.background', 'icon')

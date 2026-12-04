@@ -69,7 +69,8 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .qat { display: flex; align-items: center; gap: 1px; padding: 2px 4px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-2); }
 .qat .qsep { width: 1px; height: 18px; margin: 0 4px; background: var(--line); }
 .qat .cmd.small { padding: 3px 8px; font-weight: 500; }
-#tabs { display: flex; align-self: stretch; gap: 2px; margin-left: 10px; }
+/* on a narrow window the tabs scroll rather than push the title bar (and the page) past the window */
+#tabs { display: flex; align-self: stretch; gap: 2px; margin-left: 10px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 #tabs button { border: 0; background: none; padding: 0 12px; cursor: pointer; color: #3c4653; border-bottom: 2px solid transparent; border-top: 2px solid transparent; white-space: nowrap; }
 #tabs button:hover { color: var(--text); background: var(--hover); }
 #tabs button.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
@@ -79,7 +80,8 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 #modeSwitch button:hover { background: var(--hover); color: var(--text); }
 #modeSwitch button.active { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, .12); }
 .shell.ribbon-min #tabs button.active { border-bottom-color: transparent; font-weight: 500; }
-.doctitle { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: 12px; white-space: nowrap; }
+/* the document title gives up its room before the tabs do */
+.doctitle { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 100; margin-left: 12px; white-space: nowrap; }
 #projTitle { color: var(--muted); max-width: 22vw; overflow: hidden; text-overflow: ellipsis; }
 #docTitle { overflow: hidden; text-overflow: ellipsis; max-width: 28vw; font-weight: 500; }
 .linklike { background: none; border: 0; cursor: pointer; padding: 0 2px; border-radius: 4px; }
@@ -168,22 +170,29 @@ p.small { font-size: 12px; margin: 0; }
 .rcap { font-size: 11px; color: var(--muted); padding: 2px 0 4px; white-space: nowrap; text-align: center; }
 .stack { display: flex; flex-direction: column; gap: 1px; padding: 1px 0; align-self: stretch; justify-content: flex-start; }
 .stack > .cmd, .stack > .splitbtn { justify-content: flex-start; }
-.snapgrid { display: grid; grid-template-columns: repeat(4, auto); grid-auto-rows: 22px; gap: 1px 2px; padding: 1px 0; align-content: start; }
-.snapgrid .cmd.small { padding-right: 7px; }
-@media (max-width: 1400px) {
-  .stack .cmd.small .cmd-label, .snapgrid .cmd.small .cmd-label { display: none; }
-  .stack .cmd.small, .snapgrid .cmd.small { width: 26px; justify-content: center; padding: 2px; }
-  .snapgrid { grid-template-columns: repeat(4, 26px); }
-  .stack .splitbtn .cmd.small:first-child { width: 26px; }
+/* the tab fits the ribbon's width (ui/ribbon.ts): small labels go, then groups fold, then big labels */
+.rfold { display: none; }
+.rgroup.folded > .rbtns { display: none; }
+.rgroup.folded > .rfold { display: flex; align-self: center; max-width: 110px; }
+.rfold-ico { display: contents; }
+.rgroup.compact .stack .cmd.small .cmd-label { display: none; }
+.rgroup.compact .stack .cmd.small { width: 26px; justify-content: center; padding: 2px; }
+.rgroup.compact .stack .cmd.small.dropdown { width: auto; }
+.rgroup.compact .stack .splitbtn .cmd.small:first-child { width: 26px; }
+.panel.no-big-labels .cmd.big { min-width: 44px; height: 46px; }
+.panel.no-big-labels .cmd.big .cmd-label { display: none; }
+.panel.no-big-labels .rbtns { min-height: 50px; }
+.panel.no-big-labels .rgroup.folded > .rfold { min-width: 52px; }
+@media (max-width: 1280px) {
+  .brand { display: none; }
 }
-@media (max-width: 1000px) {
-  .cmd.big { min-width: 44px; height: 46px; }
-  .cmd.big .cmd-label { display: none; }
-  .rbtns { min-height: 50px; }
-  .doctitle { display: none; }
+@media (max-width: 1440px) {
   /* the mode switch by its icons; the labels stay for screen readers */
   #modeSwitch button { padding: 3px 6px; }
   #modeSwitch button > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@media (max-width: 1000px) {
+  .doctitle { display: none; }
 }
 
 /* ------------------------------------------------------------------ menus and tooltips */
@@ -195,6 +204,7 @@ p.small { font-size: 12px; margin: 0; }
 .menu-check { width: 14px; text-align: center; color: var(--accent); font-weight: 700; flex: none; }
 .menu-label { flex: 1; }
 .menu-keys { color: var(--muted); font-size: 11px; margin-left: 16px; }
+.menu-sub { margin-left: 12px; opacity: .6; }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--line-soft); }
 .menu-head { padding: 6px 10px 3px 26px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .menu-swatch { display: inline-block; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }

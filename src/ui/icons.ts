@@ -131,7 +131,9 @@ const ICONS: Record<string, Shape[]> = {
   room: [P('M3 21V5l9-3 9 3v16Z'), R(7, 9, 10, 9, 1, FILL), C(12, 13.5, 1.5, { fill: '#fff' })],
   rectangle: [R(4, 6, 16, 12, 1, FILL), C(4, 6, 1.6, { fill: '#fff' }), C(20, 18, 1.6, { fill: '#fff' })],
   merge: [['path', { d: 'M3 4h10v5h8v11H11v-5H3Z', ...FILL }], P('M13 9v6H3'), P('M11 15v-6h10')],
-  ruler: [R(2, 8, 20, 8, 1.5, FILL), P('M6 8v3'), P('M10 8v4'), P('M14 8v3'), P('M18 8v4')],
+  // tape measure: the case with its reel and the tape pulled out to the hook
+  tape: [R(3, 6, 12, 12, 3, FILL), C(9, 12, 2.5), P('M15 15h6v-2.5')],
+  more: [C(5, 12, 1), C(12, 12, 1), C(19, 12, 1)],
   tag: [P('M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9Z'), C(7.5, 7.5, 1.5, { fill: '#fff' })],
   // workbook: a sheet of rows with a sum column
   workbook: [R(3, 3, 18, 18, 2), R(3, 3, 18, 4.5, 2, FILL), P('M3 12h18'), P('M3 16.5h18'), P('M15 7.5V21')],
