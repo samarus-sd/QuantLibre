@@ -34,8 +34,8 @@ import {
   type ZoneCategory
 } from './model'
 import { type Box, polygonArea, polylineLength } from './geometry'
-import { cutShape, overlapsWithArea, type Shape, shapeArea } from './polygons'
-import { isDim, netAreaRaw, normDim } from './derived'
+import { cutShape, overlapsWithArea, type Shape, shapeArea, unionShapes } from './polygons'
+import { isDim, lineShapes, netAreaRaw, normDim } from './derived'
 import { type Clip, moveClip } from './clipboard'
 import type { Template, TemplateGroup } from './templates'
 import { toProjectUnits } from './units'
@@ -85,6 +85,11 @@ export class ReadOnlyError extends Error {}
 export const AUTHOR_MAX = 100
 
 const MAX_UNDO = 200
+/** Notes are cut to this length (the limit a project file is read with). */
+const MAX_NOTE = 500
+
+/** Why measurements cannot be merged (see `ProjectStore.mergeAreas`). */
+export type MergeRefusal = 'few' | 'kind' | 'group' | 'sheet' | 'review' | 'props' | 'regions' | 'apart' | 'failed'
 const MAX_HISTORY = 2000
 /** Parts of the project that are not undone: the action log and the change time. */
 const NOT_UNDONE = new Set(['history', 'updatedAt', 'rev'])
@@ -1123,6 +1128,63 @@ export class ProjectStore {
       rescaleLines(p, l => ok.has(l.id))
     })
     return lines.length
+  }
+
+  /**
+   * Merge area measurements (or volumes) into one: their union, an overlap counted once. They must be of one
+   * group on one sheet, taken on the drawing (not manual), accepted (none waiting for review), with the same
+   * multiplier, height, zones and scale region, and touch or overlap so that the union is one piece. The
+   * first of them (in project order) becomes the union, by points (holes are kept as its cut-outs), without
+   * the state before a revision (`origin`); the others are deleted. One undo step.
+   */
+  mergeAreas(ids: readonly string[]): { id: string; n: number } | { refused: MergeRefusal } {
+    const set = new Set(ids)
+    const lines = this._p.lines.filter(l => set.has(l.id))
+    if (lines.length < 2) return { refused: 'few' }
+    if (lines.some(l => l.method === 'manual' || l.points.length < 3 || !isAreaKind(this.group(l.groupId)?.kind))) return { refused: 'kind' }
+    const [first] = lines
+    if (lines.some(l => l.groupId !== first.groupId)) return { refused: 'group' }
+    if (lines.some(l => l.drawingId !== first.drawingId || l.layoutId !== first.layoutId)) return { refused: 'sheet' }
+    if (lines.some(l => l.review)) return { refused: 'review' }
+    const zonesKey = (l: MeasureLine) => JSON.stringify(Object.entries(l.zones ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    const same = (l: MeasureLine) => (l.multiplier ?? 1) === (first.multiplier ?? 1) && l.height === first.height && zonesKey(l) === zonesKey(first)
+    if (!lines.every(same)) return { refused: 'props' }
+    if (lines.some(l => l.scaleRegionId !== first.scaleRegionId)) return { refused: 'regions' }
+    let pieces: Shape[]
+    try {
+      pieces = unionShapes(lines.map(l => lineShapes(l)))
+    } catch {
+      return { refused: 'failed' }
+    }
+    // slivers left by points that nearly (not exactly) meet do not make another piece
+    const total = pieces.reduce((a, s) => a + shapeArea(s), 0)
+    pieces = pieces.filter(s => shapeArea(s) > total * 1e-9)
+    if (pieces.length !== 1) return { refused: pieces.length ? 'apart' : 'failed' }
+    const s = pieces[0]
+    const drop = new Set(lines.slice(1).map(l => l.id))
+    const notes = [...new Set(lines.map(l => l.note?.trim()).filter((x): x is string => !!x))]
+    this.apply(t('hist.mergeAreas', { n: lines.length }), p => {
+      const x = p.lines.find(l => l.id === first.id)
+      if (!x) return
+      x.points = s.outer.map(q => ({ x: q.x, y: q.y }))
+      if (s.holes.length) {
+        x.cutouts = s.holes.map(hole => hole.map(q => ({ x: q.x, y: q.y })))
+        x.cutArea = s.holes.reduce((a, hole) => a + polygonArea(hole), 0)
+      } else {
+        delete x.cutouts
+        delete x.cutArea
+      }
+      x.rawValue = shapeArea(s)
+      x.method = 'points'
+      delete x.objects
+      // what the first area was before a revision is not what the union was: "restore" would bring back the
+      // first one alone and lose the others, so the union has no earlier state (undo takes the merge back)
+      delete x.origin
+      if (notes.length) x.note = notes.join(' · ').slice(0, MAX_NOTE)
+      p.lines = p.lines.filter(l => !drop.has(l.id))
+      rescaleLines(p, l => l.id === first.id)
+    })
+    return { id: first.id, n: lines.length }
   }
 
   /** Delete a group with its measurements; workbook rows and cost plan rows that took its quantity lose it. */

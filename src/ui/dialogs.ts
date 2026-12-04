@@ -36,12 +36,49 @@ export function infoDlg(title: string, body: (Node | string)[]): void {
   dlg.showModal()
 }
 
+/** "#rrggbb" (lower case) from a typed colour ("#AABBCC", "aabbcc"); null if it is not one. */
+export function parseHexColor(s: string): string | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(s.trim())
+  return m ? `#${m[1].toLowerCase()}` : null
+}
+
+/**
+ * A colour of one's own, in a dialog in the middle of the window: the system picker, the hex code and
+ * a sample. Apply — the colour; Close (or Esc) — nothing changes.
+ */
+export function askColor(title: string, initial: string): Promise<string | null> {
+  return new Promise(resolve => {
+    let color = parseHexColor(initial) ?? '#0b6bcb'
+    const sample = h('span', { class: 'color-sample', style: { background: color } })
+    const picker = h('input', { type: 'color', value: color })
+    const hex = h('input', { type: 'text', value: color.toUpperCase(), maxlength: '7', autocomplete: 'off', spellcheck: 'false' })
+    const set = (c: string, from?: HTMLInputElement) => {
+      color = c
+      sample.style.background = c
+      if (from !== picker) picker.value = c
+      if (from !== hex) hex.value = c.toUpperCase()
+      hex.classList.remove('bad')
+    }
+    picker.addEventListener('input', () => set(picker.value, picker))
+    hex.addEventListener('input', () => {
+      const c = parseHexColor(hex.value)
+      if (c) set(c, hex)
+      else hex.classList.add('bad')
+    })
+    const body = h('div', { class: 'color-dlg' }, sample, h('label', { class: 'field' }, t('color.picker'), picker), h('label', { class: 'field' }, t('color.hex'), hex))
+    const dlg = modal(title, [body], ok => resolve(ok ? color : null), t('cmd.apply'), true, t('cmd.close'))
+    dlg.showModal()
+    hex.select()
+  })
+}
+
 export function modal(
   title: string,
   body: (Node | string)[],
   onClose: (ok: boolean) => void,
   okLabel = t('cmd.ok'),
-  withCancel = true
+  withCancel = true,
+  cancelLabel = t('cmd.cancel')
 ): HTMLDialogElement {
   let result = false
   const form = h(
@@ -52,7 +89,7 @@ export function modal(
     h(
       'div',
       { class: 'dlg-buttons' },
-      withCancel ? h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, t('cmd.cancel')) : null,
+      withCancel ? h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, cancelLabel) : null,
       h('button', { type: 'submit', class: 'btn primary', onclick: () => (result = true) }, okLabel)
     )
   )

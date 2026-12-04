@@ -11,6 +11,7 @@ import type { ProjectStore } from '../core/project'
 import { fmt } from '../core/units'
 import type { CadEngine } from '../cad/engine'
 import { drawMarker } from './markers'
+import { labelAnchor, labelText, lineNumbers } from './labels'
 import { changesOn } from '../core/revisions'
 import { editHandles, type EditHandles, isEditable } from './edit'
 import { quantityOf } from './quantity'
@@ -19,7 +20,7 @@ import type { Session } from './session'
 import { type CalloutHit, type CalloutItem, type CalloutTarget, hitTarget, placeCallout } from './callout'
 import { regionScaleText } from './scaleText'
 import { isPlainManual, manualText } from '../core/manualInput'
-import { CUT_COLOR, inWorkArea, REGION_COLOR, WORK_COLOR } from './tools'
+import { CUT_COLOR, inWorkArea, REGION_COLOR, RULER_COLOR, WORK_COLOR } from './tools'
 
 const LEADER = '#39d353'
 
@@ -57,6 +58,12 @@ export class Overlay {
   private objectsSheet = ''
   /** Scale regions of the sheet are drawn (dashed frames with their scale). */
   showRegions = true
+  /**
+   * Labels kept on the drawing: each measurement of the highlighted groups with its value (a count: its
+   * number in the group), and with `names` its group's name too. A label that would cover one already
+   * drawn is left out (they come back as the view is zoomed in).
+   */
+  labels = { on: false, names: false }
 
   constructor(
     private host: HTMLElement,
@@ -72,6 +79,11 @@ export class Overlay {
     store.subscribe(() => this.redraw())
     // the drawing got other objects (opened, xref attached): look the counted objects up again
     engine.on('contentChanged', () => {
+      this.objectsCache.clear()
+      this.redraw()
+    })
+    // another sheet in the engine (its objects resolve only now)
+    engine.on('layoutChanged', () => {
       this.objectsCache.clear()
       this.redraw()
     })
@@ -234,6 +246,7 @@ export class Overlay {
       const state = !isLit(g.id) ? 'dim' : selected.has(l.id) ? 'selected' : l.id === hoverId ? 'hover' : lit ? 'lit' : 'normal'
       this.drawLine(l, g, state, toS, counted.get(l.id))
     }
+    if (this.labels.on && !s.viewingRevisionId) this.drawLabels(lines, isLit, selected, hoverId, toS)
     // overlapping areas found by "Check overlaps": hatched red where they overlap
     const ov = (s.overlaps ?? []).filter(o => lines.some(l => l.id === o.a))
     if (ov.length && !s.viewingRevisionId) this.drawOverlaps(ov.flatMap(o => o.shapes), toS)
@@ -301,6 +314,22 @@ export class Overlay {
         ctx.stroke()
       }
       ctx.restore()
+    }
+    // the last length taken with the ruler
+    const ruler = pv.ruler
+    if (ruler && ruler.points.length > 1 && s.tool === 'ruler' && ruler.drawingId === s.drawingId && ruler.layoutId === s.layoutId) {
+      const pts = ruler.points.map(toS)
+      ctx.save()
+      ctx.strokeStyle = RULER_COLOR
+      ctx.lineWidth = 2
+      ctx.setLineDash([8, 4])
+      poly(ctx, pts, false)
+      ctx.stroke()
+      ctx.setLineDash([])
+      for (const q of pts) dot(ctx, q, RULER_COLOR, 3)
+      ctx.restore()
+      const sc = this.store.scaleFor(ruler.drawingId, ruler.layoutId, ruler.points)
+      label(ctx, `${fmt(polylineLength(ruler.points) * sc.mpu, 3)} ${t('unit.length')}`, pts[pts.length - 1], RULER_COLOR, -16)
     }
     if (pv.flash) {
       ctx.save()
@@ -425,6 +454,9 @@ export class Overlay {
     const ref = l.objects?.[0]
     const geo = this.engine.objectGeometry?.bind(this.engine)
     if (!ref || !geo || this.session.state.viewingRevisionId) return null
+    // the engine is still opening the drawing or switching to the sheet: nothing to look up yet, and
+    // nothing to remember (a "not found" kept now would leave markers after the sheet is shown)
+    if (!this.engine.isOpen || this.engine.activeLayoutId() !== l.layoutId) return null
     const known = this.objectsCache.get(l.id)
     if (known && known.points === l.points && known.objects === l.objects) return known.items
     let items: (WorldItem | undefined)[] | null = null
@@ -679,6 +711,46 @@ export class Overlay {
   }
 
   /**
+   * Labels kept on the drawing (see `labels`): after the measurements, so they are on top. Not for the
+   * selected one or the one under the cursor (they show their own value or callout), manual values (their
+   * tag is their label) or measurements off the view; one that would cover a label drawn before is skipped.
+   */
+  private drawLabels(lines: readonly MeasureLine[], isLit: (groupId: string) => boolean, selected: ReadonlySet<string>, hoverId: string | undefined, toS: (p: Pt) => Pt): void {
+    const ctx = this.ctx
+    const { w: vw, h: vh } = this.viewSize
+    const placed: LabelBox[] = []
+    const numbers = lineNumbers(this.store.project.lines)
+    ctx.save()
+    ctx.font = LABEL_FONT
+    for (const l of lines) {
+      const g = this.store.group(l.groupId)
+      if (!g || !l.points.length || l.method === 'manual' || !isLit(g.id) || selected.has(l.id) || l.id === hoverId) continue
+      const text = labelText(l, g, numbers.get(l.id), this.labels.names)
+      const at = toS(labelAnchor(l, g))
+      if (at.x < -50 || at.y < -20 || at.x > vw + 50 || at.y > vh + 20) continue
+      const w = Math.min(ctx.measureText(text).width, LABEL_MAX_W) + 10
+      // a count's label goes over its marker, a length's above its line, an area's in its middle
+      const dy = g.kind === 'count' ? -((g.marker ?? DEFAULT_MARKER).size / 2) - 12 : g.kind === 'length' ? -14 : 0
+      const box = { x: at.x - w / 2, y: at.y + dy - 10, w, h: 20 }
+      if (placed.some(b => b.x < box.x + box.w && box.x < b.x + b.w && b.y < box.y + box.h && box.y < b.y + b.h)) continue
+      placed.push(box)
+      ctx.fillStyle = 'rgba(255,255,255,0.9)'
+      ctx.strokeStyle = g.color
+      ctx.lineWidth = 1
+      if (l.review) ctx.setLineDash([4, 3])
+      ctx.beginPath()
+      ctx.roundRect(box.x, box.y, box.w, box.h, 4)
+      ctx.fill()
+      ctx.stroke()
+      ctx.setLineDash([])
+      ctx.fillStyle = '#1b1f24'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(ellipsis(ctx, text, LABEL_MAX_W), box.x + 5, box.y + 10)
+    }
+    ctx.restore()
+  }
+
+  /**
    * States: `dim` — outside the selected groups; `normal` — nothing selected; `lit` — in the selected
    * group / folder (thicker, with a glow); `hover` — under the cursor; `selected` — in the table.
    */
@@ -727,9 +799,8 @@ export class Overlay {
     if (kind === 'count') {
       const m = g.marker ?? DEFAULT_MARKER
       const k = { dim: 0.85, normal: 1, lit: 1.15, hover: 1.35, selected: 1.3 }[state]
-      // a counted object is shown by itself; its marker only while measuring (what is counted already)
-      const measuring = this.session.state.tool === 'measure'
-      const marked = pts.filter((_, i) => !counted?.world[i] || measuring)
+      // a counted object is shown by itself (also while measuring); a marker only where no object is found
+      const marked = pts.filter((_, i) => !counted?.world[i])
       if (glow) {
         ctx.save()
         ctx.fillStyle = hexA(color, glow)
@@ -796,7 +867,17 @@ export class Overlay {
 
 type LineState = 'dim' | 'normal' | 'lit' | 'hover' | 'selected'
 
+/** A label's box on the screen (px). */
+interface LabelBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 const MANUAL_FONT = '600 12px system-ui, sans-serif'
+const LABEL_FONT = '600 11px system-ui, sans-serif'
+const LABEL_MAX_W = 220
 
 const PAD = 6
 const ROW_H = 16

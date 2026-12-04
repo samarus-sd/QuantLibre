@@ -36,7 +36,7 @@ import { diffDigests, LOW_HANDLE_MATCH, nextRevisionLabel, reviewLines, sheetMap
 import { fmt, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
 import { type CadEngine, type CadFont, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
 import { Overlay } from '../app/overlay'
-import { Session, type SessionState } from '../app/session'
+import { type MeasureMode, Session, type SessionState } from '../app/session'
 import { calibrateTool, checkScaleTool, countSameTool, layerPickTool, manualTool, measureTool, refreshHover, type RegionScaleChoice, scaleRegionTool, type Sheet, targetRegionNext, type ToolContext, ToolManager, zoomWindowTool } from '../app/tools'
 import { mpuText, regionScaleText } from '../app/scaleText'
 import type { ScaleCheck } from '../core/model'
@@ -44,9 +44,9 @@ import type { SheetFilter } from '../app/session'
 import { regionCheck, regionScaleTrust, sameScale, type ScaleTrust, type SheetScaleStatus, sheetCheck, sheetScaleStatus, totalChanges, type ValueChange, valueChanges } from '../core/scaleCheck'
 import { decimalSeparator, detectLocale, getLocale, intlLocale, isLocale, LOCALES, type MessageKey, onLocaleChange, setLocale, t } from '../i18n'
 import { buildPackage, PACKAGE_EXT, readPackage } from '../core/package'
-import { autosaver, LocalStore, sha256Hex } from '../storage/localStore'
+import { autosaver, LocalStore, sha256Hex, sheetViewsKey } from '../storage/localStore'
 import { type Command, Commands, installTooltips } from './commands'
-import { askNumber, askText, confirmDlg, infoDlg, modal } from './dialogs'
+import { askColor, askNumber, askText, confirmDlg, infoDlg, modal } from './dialogs'
 import { askManual } from './manualDialog'
 import { isPlainManual, manualText } from '../core/manualInput'
 import { type AddCandidate, type AddChoice, addDrawingsDialog, otherVersionDialog, pickFolderFiles } from './drawingDialogs'
@@ -77,7 +77,7 @@ import { calcFor } from '../core/workbook'
 import { type CheckIssue, projectChecks } from '../core/checks'
 import { projectXlsx, type ReportKind } from '../core/report'
 import { quantitiesJson } from '../core/quantities'
-import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, setPasteSource, workAreaTool } from '../app/tools'
+import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, rulerTool, setPasteSource, workAreaTool } from '../app/tools'
 import type { XrefFileSource } from '../cad/engine'
 
 export const APP_VERSION = '0.2.0'
@@ -97,12 +97,27 @@ const SNAP_ICON: Record<SnapMode, IconName> = {
   insertion: 'snapInsertion'
 }
 const MARKER_SIZES = [8, 12, 16, 22, 30]
+/** Names of the base group colours (keys `color.<name>`), in the order of GROUP_COLORS. */
+const BASE_COLOR_NAMES: Record<string, 'blue' | 'red' | 'green' | 'purple' | 'orange' | 'teal' | 'mustard' | 'slate' | 'pink' | 'cyan'> = {
+  '#0b6bcb': 'blue',
+  '#c0392b': 'red',
+  '#1b9e4b': 'green',
+  '#8e44ad': 'purple',
+  '#d35400': 'orange',
+  '#16a085': 'teal',
+  '#b7950b': 'mustard',
+  '#2c3e50': 'slate',
+  '#e84393': 'pink',
+  '#00838f': 'cyan'
+}
 /** Drag type of measurement rows (dropped onto a group of the tree). */
 const LINES_DRAG = 'application/x-ql-lines'
 /** Snap modes offered in the UI (perpendicular and tangent work from the last point of a figure). */
 const UI_SNAP_MODES: SnapMode[] = SNAP_MODES
 /** Tools that draw a figure point by point: Enter, a right click and Backspace act on them. */
-const FIGURE_TOOLS = new Set(['measure', 'cutout'])
+const FIGURE_TOOLS = new Set(['measure', 'cutout', 'ruler'])
+const MODE_LABEL = { points: 'cmd.byPoints', rect: 'cmd.byRect', object: 'cmd.byObject' } as const
+const MODE_TIP = { points: 'cmd.byPoints.tip', rect: 'cmd.byRect.tip', object: 'cmd.byObject.tip' } as const
 /** Room by click: the widest opening closed (m), per viewer. */
 const ROOM_GAP_KEY = 'quantlibre.roomGap'
 /** Monochrome drawing, per viewer. */
@@ -115,14 +130,14 @@ const XREF_SUBFOLDER = 'xref'
 const XREF_FOLDER = 'virt:xref'
 /** Scale regions drawn on the sheet (per viewer). */
 const SHOW_REGIONS_KEY = 'quantlibre.showScaleRegions'
+/** Labels kept on the drawing: `{ on, names }`. */
+const LABELS_KEY = 'quantlibre.labels'
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 /** Tabs of the bottom panel. */
 type BottomTab = 'lines' | 'zones' | 'checks'
 const BOTTOM_TABS: BottomTab[] = ['lines', 'zones', 'checks']
 /** What the main area shows: the drawing (with the bottom panel) or the workbook over both. */
 type MainView = 'drawing' | 'workbook'
-/** Print of a sheet to PDF: the raster version is hidden until the vector one (mlightcad pdf-renderer) replaces it. */
-const PRINT_PDF = false
 
 // ------------------------------------------------------------------ per-viewer settings (storage may be unavailable)
 function readLs<T>(key: string): T | null {
@@ -241,6 +256,15 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const v = readLs<number>(ROOM_GAP_KEY)
     return typeof v === 'number' && v > 0 && v <= 10 ? v : 1
   })()
+  /** Labels kept on the drawing (the overlay draws them; kept in this browser). */
+  let labels = (() => {
+    const v = readLs<{ on?: unknown; names?: unknown }>(LABELS_KEY)
+    return { on: v?.on === true, names: v?.names === true }
+  })()
+  /** Shift is held down (from the last key or pointer event): a first point clicked with it starts a rectangle. */
+  let shiftDown = false
+  for (const type of ['keydown', 'keyup', 'pointerdown', 'pointermove'] as const) addEventListener(type, e => (shiftDown = e.shiftKey), true)
+  addEventListener('blur', () => (shiftDown = false))
   const ctx: ToolContext = {
     engine,
     store,
@@ -255,7 +279,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     sheet,
     snapModes: () => snapModes,
     overlapsAfter: ids => overlapsAfter(ids),
-    roomGap: () => roomGap
+    roomGap: () => roomGap,
+    shiftHeld: () => shiftDown
   }
   const tools = new ToolManager(ctx)
   /** Tools that change the project: refused while it is only shown here. */
@@ -290,7 +315,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     pasteTool,
     pointTool,
     workAreaTool,
-    roomTool
+    roomTool,
+    rulerTool
   ])
     tools.register(tool)
 
@@ -596,7 +622,18 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       disabledTip: () => 'why.notOldRevision'
     },
     { id: 'ms.byPoints', label: 'cmd.byPoints', tip: 'cmd.byPoints.tip', icon: 'area', run: () => setMode('points'), checked: () => session.state.mode === 'points' },
+    { id: 'ms.byRect', label: 'cmd.byRect', tip: 'cmd.byRect.tip', icon: 'rectangle', run: () => setMode('rect'), checked: () => session.state.mode === 'rect' },
     { id: 'ms.byObject', label: 'cmd.byObject', tip: 'cmd.byObject.tip', icon: 'pointer', run: () => setMode('object'), checked: () => session.state.mode === 'object' },
+    nav({ id: 'ms.ruler', label: 'cmd.ruler', tip: 'cmd.ruler.tip', icon: 'ruler', keys: 'D', run: () => toggleTool('ruler'), checked: () => tools.activeId === 'ruler' }),
+    {
+      id: 'ln.mergeAreas', edits: true,
+      label: 'cmd.mergeAreas',
+      tip: 'cmd.mergeAreas.tip',
+      icon: 'merge',
+      run: () => mergeSelected(),
+      enabled: () => !session.state.viewingRevisionId && selectedAreas() >= 2,
+      disabledTip: () => (session.state.viewingRevisionId ? 'why.oldRevision' : 'why.mergeTwo')
+    },
     {
       id: 'ms.finish',
       label: 'cmd.finish',
@@ -604,7 +641,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       icon: 'check',
       keys: 'Enter',
       run: () => tools.finish(),
-      enabled: () => (tools.activeId === 'measure' || tools.activeId === 'cutout') && session.state.preview.points.length > 0,
+      enabled: () => FIGURE_TOOLS.has(tools.activeId) && session.state.preview.points.length > 0,
       disabledTip: () => 'why.noFigure'
     },
     {
@@ -614,7 +651,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       icon: 'undo',
       keys: 'Backspace',
       run: () => tools.undoPoint(),
-      enabled: () => (tools.activeId === 'measure' || tools.activeId === 'cutout') && session.state.preview.points.length > 0,
+      enabled: () => FIGURE_TOOLS.has(tools.activeId) && session.state.preview.points.length > 0,
       disabledTip: () => 'why.noFigure'
     },
     {
@@ -738,6 +775,17 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       menu: () => [{ header: t('cmd.polarStep') }, ...[5, 10, 15, 22.5, 30, 45, 90].map(v => ({ label: `${fmt(v, 1)}°`, checked: (session.state.polarStep ?? 15) === v, run: () => setPolarStep(v) }))]
     },
     // view for measuring
+    nav({ id: 'view.labels', label: 'cmd.labels', tip: 'cmd.labels.tip', icon: 'tag', run: () => setLabels({ on: !labels.on }), checked: () => labels.on }),
+    {
+      id: 'view.labelNames',
+      label: 'cmd.labelNames',
+      tip: 'cmd.labelNames.tip',
+      icon: 'type',
+      run: () => setLabels({ names: !labels.names }),
+      checked: () => labels.names,
+      enabled: () => labels.on,
+      disabledTip: () => 'why.labelsOff'
+    },
     nav({ id: 'view.monochrome', label: 'cmd.monochrome', tip: 'cmd.monochrome.tip', icon: 'monochrome', run: () => setMonochrome(!session.state.monochrome), checked: () => !!session.state.monochrome }),
     nav({ id: 'view.workArea', label: 'cmd.workArea', tip: 'cmd.workArea.tip', icon: 'workArea', run: () => toggleTool('work-area'), checked: () => tools.activeId === 'work-area' || hasWorkArea() }),
     { id: 'view.clearWorkArea', label: 'cmd.clearWorkArea', tip: 'cmd.clearWorkArea.tip', icon: 'close', run: () => clearWorkArea(), enabled: () => !!session.state.workArea, disabledTip: () => 'why.noWorkArea' },
@@ -874,7 +922,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     { id: 'prj.boq', label: 'boq.cmd', tip: 'boq.cmd.tip', icon: 'link', run: () => openBoq() },
     { id: 'prj.xlsx', label: 'cmd.xlsx', tip: 'cmd.xlsx.tip', icon: 'xlsx', run: () => exportXlsx() },
     { id: 'prj.quantities', label: 'cmd.quantitiesJson', tip: 'cmd.quantitiesJson.tip', icon: 'export', run: () => exportQuantities() },
-    { id: 'prj.print', label: 'cmd.print', tip: 'cmd.print.tip', icon: 'printer', keys: 'Ctrl+P', run: () => openPrint(), enabled: () => open() && !!engine.snapshot, disabledTip: () => 'why.openDrawing' },
+    { id: 'prj.print', label: 'cmd.print', tip: 'cmd.print.tip', icon: 'printer', keys: 'Ctrl+P', run: () => openPrint(), enabled: () => open() && !!engine.exportPdfPage, disabledTip: () => 'why.openDrawing' },
     { id: 'grp.formula', edits: true, label: 'cmd.groupFormula', tip: 'cmd.groupFormula.tip', icon: 'formula', run: () => groupFormulaDialog(formulaDeps, activeGroup()!), enabled: () => !!activeGroup(), disabledTip: () => 'why.noGroup' },
     { id: 'app.errorLog', label: 'log.title', tip: 'cmd.errorLog.tip', icon: 'log', run: () => errorLogDialog(errorLog) },
     {
@@ -897,7 +945,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         cmds.item('prj.csv'),
         cmds.item('prj.xlsx'),
         cmds.item('prj.quantities'),
-        ...(PRINT_PDF ? [cmds.item('prj.print')] : []),
+        cmds.item('prj.print'),
         'sep',
         cmds.item('ln.goto'),
         cmds.item('app.settings'),
@@ -981,6 +1029,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         const s = session.state
         return store.project.lines.filter(l => l.drawingId === s.drawingId && l.layoutId === s.layoutId && matchesZones(l, s.zoneFilter))
       },
+      labels: () => labels,
       status,
       log: (msg, detail) => logError('export', msg, detail),
       busy: async (msg, fn) => {
@@ -1107,6 +1156,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   /** Scale regions whose viewport is gone, per sheet message (`vpGone|drawing|sheet`): the message goes with them. */
   const goneRegions = new Map<string, string[]>()
   overlay.showRegions = readLs<boolean>(SHOW_REGIONS_KEY) !== false
+  overlay.labels = labels
   /** Paper layouts fitted once after they were first shown (the engine's own initial view is off). */
   const fitted = new Set<string>()
   /** Grows when the app shows a definite place (zoom to a measurement, a kept view): a pending first fit is dropped. */
@@ -1115,8 +1165,47 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (fitted.has(layoutId)) return
     fitted.add(layoutId)
     const at = viewShown
-    requestAnimationFrame(() => at === viewShown && engine.isOpen && engine.activeLayoutId() === layoutId && engine.zoomExtents())
+    // the view the sheet had last time (kept in this browser); "fit all" only for a sheet never shown
+    const kept = keptSheetView(session.state.drawingId, layoutId)
+    requestAnimationFrame(() => {
+      if (at !== viewShown || !engine.isOpen || engine.activeLayoutId() !== layoutId) return
+      if (kept && engine.setViewBox) engine.setViewBox(kept)
+      else engine.zoomExtents()
+    })
   }
+
+  // The last view of each sheet, per project: a drawing reopened (another time, after the tab was
+  // closed) shows what it showed, not a new "fit all" — which depends on what is loaded at that moment
+  // (external references come after the drawing itself).
+  const SHEET_VIEWS_MAX = 300
+  let sheetViews: { projectId: string; views: Map<string, Box> } | undefined
+  async function loadSheetViews(projectId: string): Promise<void> {
+    if (sheetViews?.projectId === projectId) return
+    const stored = await local.getMeta<[string, Box][]>(sheetViewsKey(projectId)).catch(() => undefined)
+    const ok = (b: Box) => [b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite) && b.maxX > b.minX && b.maxY > b.minY
+    sheetViews = { projectId, views: new Map(Array.isArray(stored) ? stored.filter(e => Array.isArray(e) && typeof e[0] === 'string' && e[1] && ok(e[1])) : []) }
+  }
+  function keptSheetView(drawingId: string | undefined, layoutId: string): Box | undefined {
+    return drawingId && sheetViews?.projectId === store.project.id ? sheetViews.views.get(`${drawingId}|${layoutId}`) : undefined
+  }
+  let sheetViewTimer: ReturnType<typeof setTimeout> | undefined
+  engine.on('viewChanged', () => {
+    clearTimeout(sheetViewTimer)
+    sheetViewTimer = setTimeout(() => {
+      const s = session.state
+      // only the current revision of a drawing that is open and shown, not while it is being opened
+      if (openActive || !engine.isOpen || !engine.viewBox || !s.drawingId || !s.layoutId || s.viewingRevisionId) return
+      if (engine.activeLayoutId() !== s.layoutId || sheetViews?.projectId !== store.project.id) return
+      const b = engine.viewBox()
+      if (![b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite) || !(b.maxX > b.minX && b.maxY > b.minY)) return
+      const key = `${s.drawingId}|${s.layoutId}`
+      const views = sheetViews.views
+      views.delete(key) // the latest last: the oldest go first when there are too many
+      views.set(key, b)
+      while (views.size > SHEET_VIEWS_MAX) views.delete(views.keys().next().value!)
+      void local.setMeta(sheetViewsKey(sheetViews.projectId), [...views])
+    }, 700)
+  })
   engine.on('layoutChanged', () => {
     const drawingId = session.state.drawingId
     if (!drawingId) return
@@ -1452,10 +1541,12 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       return
     }
     await tools.stop()
+    // read first: folder access may be asked for, which needs the click that is still being handled
     const src = override ? { data: override.data, revision: false } : await readDrawingData(d, interactive)
     if (!src) {
       return
     }
+    await loadSheetViews(projectId)
     openActive = true
     progress.open(t('status.opening', { name: drawingTitle(d) }))
     const t0 = performance.now()
@@ -1972,9 +2063,18 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     cmds.refresh()
   }
 
-  function setMode(m: 'points' | 'object') {
+  function setMode(m: MeasureMode) {
     session.set({ mode: m })
     if (tools.activeId === 'measure' || tools.activeId === 'cutout') void tools.start(tools.activeId)
+    cmds.refresh()
+  }
+
+  /** Labels on the drawing on / off, with group names or without (kept in this browser). */
+  function setLabels(patch: Partial<{ on: boolean; names: boolean }>) {
+    labels = { ...labels, ...patch }
+    overlay.labels = labels
+    writeLs(LABELS_KEY, labels)
+    overlay.redraw()
     cmds.refresh()
   }
 
@@ -2311,6 +2411,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       cmds.item('ln.multiplier'),
       cmds.item('ln.dims'),
       ...(l.cutouts?.length ? [cmds.item('ln.removeCutouts')] : []),
+      ...(selectedAreas() >= 2 ? [cmds.item('ln.mergeAreas')] : []),
       cmds.item('ln.move'),
       ...zones,
       cmds.item('nav.zoomSel'),
@@ -2331,6 +2432,21 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (store.project.lines.some(l => sel.has(l.id) && onSheet(l))) return true
     const g = activeGroup()
     return !!g && isAreaKind(g.kind) && store.linesOf(g.id).some(onSheet)
+  }
+
+  /** Selected areas (and volumes) taken on the drawing: what "Merge areas" would take. */
+  function selectedAreas(): number {
+    const sel = new Set(session.state.selectedLineIds)
+    return store.project.lines.filter(l => sel.has(l.id) && l.method !== 'manual' && isAreaKind(store.group(l.groupId)?.kind)).length
+  }
+
+  /** Merge the selected areas into one (their union); the user is told why when they cannot be. */
+  function mergeSelected() {
+    const r = store.mergeAreas(session.state.selectedLineIds)
+    if ('refused' in r) return status(t(`merge.refused.${r.refused}`), 'warn')
+    session.set({ selectedLineIds: [r.id] })
+    status(t('status.merged', { n: r.n }), 'info', undoAction())
+    overlapsAfter([r.id])
   }
 
   function copyLines(ids: string[], base?: Pt) {
@@ -3028,7 +3144,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             class: 'cswatch' + (color.toLowerCase() === c ? ' active' : ''),
             role: 'radio',
             'aria-checked': String(color.toLowerCase() === c),
-            'aria-label': c.toUpperCase(),
+            'aria-label': colorName(c),
+            dataset: { tip: colorName(c) },
             style: { background: c },
             onclick: () => {
               color = c
@@ -3164,6 +3281,12 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (f) return deleteFolder('group', f)
   }
 
+  /** A base colour by its name ("Blue"); any other colour by its code. */
+  function colorName(c: string): string {
+    const name = BASE_COLOR_NAMES[c.toLowerCase()]
+    return name ? t(`color.${name}`) : c.toUpperCase()
+  }
+
   function colorMenu(g: DimensionGroup): MenuEntry[] {
     const swatch = (c: string) => {
       const s = h('span', { class: 'ico sm menu-swatch', style: { background: c } })
@@ -3171,17 +3294,16 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     }
     return [
       { header: t('cmd.color') },
-      ...GROUP_COLORS.map(c => ({ label: c.toUpperCase(), icon: swatch(c), checked: g.color.toLowerCase() === c, run: () => store.updateGroup(g.id, { color: c }) })),
+      ...GROUP_COLORS.map(c => ({ label: colorName(c), icon: swatch(c), checked: g.color.toLowerCase() === c, run: () => store.updateGroup(g.id, { color: c }) })),
       'sep',
       {
-        label: t('cmd.colorCustom'),
+        // the group's own colour (not one of the base ones) is named by its code
+        label: GROUP_COLORS.includes(g.color.toLowerCase()) ? t('cmd.colorCustom') : `${t('cmd.colorCustom')} (${g.color.toUpperCase()})`,
         icon: 'palette',
-        run: () => {
-          const inp = h('input', { type: 'color', value: g.color, class: 'offscreen' })
-          document.body.append(inp)
-          inp.addEventListener('change', () => store.updateGroup(g.id, { color: inp.value }))
-          inp.addEventListener('blur', () => inp.remove())
-          inp.click()
+        checked: !GROUP_COLORS.includes(g.color.toLowerCase()),
+        run: async () => {
+          const c = await askColor(t('color.title', { name: groupName(g) }), g.color)
+          if (c && store.group(g.id)) store.updateGroup(g.id, { color: c })
         }
       }
     ]
@@ -4076,7 +4198,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       e.preventDefault()
       return cmds.run('ln.goto')
     }
-    if (PRINT_PDF && mod && e.code === 'KeyP') {
+    if (mod && e.code === 'KeyP') {
       e.preventDefault()
       return cmds.run('prj.print')
     }
@@ -4126,6 +4248,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     else if (e.code === 'KeyN') cmds.run('ms.manual')
     else if (e.code === 'KeyX') cmds.run('ms.cutout')
     else if (e.code === 'KeyR') cmds.run('ms.room')
+    else if (e.code === 'KeyD') cmds.run('ms.ruler')
     else if (e.code === 'KeyZ') cmds.run('nav.window')
     else if (e.code === 'KeyP') cmds.run('nav.pan')
   })
@@ -4270,7 +4393,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       h(
         'span',
         { class: 'seg' },
-        ...(['points', 'object'] as const).map(m => h('button', { class: 'btn small' + (s.mode === m ? ' active' : ''), onclick: () => setMode(m) }, m === 'points' ? t('cmd.byPoints') : t('cmd.byObject')))
+        ...(g.kind === 'count' ? (['points', 'object'] as const) : (['points', 'rect', 'object'] as const)).map(m =>
+          h('button', { class: 'btn small' + (s.mode === m ? ' active' : ''), dataset: { tip: t(MODE_TIP[m]) }, onclick: () => setMode(m) }, t(MODE_LABEL[m]))
+        )
       ),
       measuring && s.preview.points.length ? h('button', { class: 'btn small', onclick: () => tools.undoPoint() }, icon('undo', 'ico xs'), t('cmd.undoPoint')) : null,
       measuring
@@ -5851,7 +5976,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
    * The engine's notification centre (the bell on the drawing) keeps "scale not checked" while the sheet on
    * screen has measurements, or measuring was started on it. It goes when the scale is checked or another
    * sheet is shown. The actions to check or calibrate are passed along, but the built-in bell of mlightcad
-   * 1.7.8 does not draw them (only a centre of our own, `acapSetNotificationCenter`, would): the way to act is
+   * (1.7.8, 1.8.2) does not draw them (only a centre of our own, `acapSetNotificationCenter`, would): the way to act is
    * the "Scale not checked" button of the status bar, and the message says what to do.
    */
   function syncScaleNotice(at: { sh: Sheet; d: DrawingRef; st: SheetScaleStatus } | undefined) {
@@ -5987,7 +6112,7 @@ function buildShell(cmds: Commands): HTMLElement {
         { title: 'grp.drawing', ctls: ['drw.add', { stack: ['drw.newFolder', 'drw.missing', 'drw.rename'] }] },
         navigate,
         { title: 'grp.newGroup', ctls: ['grp.new.area', 'grp.new.length', 'grp.new.count', 'grp.new.volume'] },
-        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', 'ms.cutout', { stack: ['ms.byPoints', 'ms.byObject', cmds.split('snap.toggle', 'snap.modes', 'small')] }] },
+        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', 'ms.cutout', { stack: ['ms.byPoints', 'ms.byRect', 'ms.byObject'] }, { stack: [cmds.split('snap.toggle', 'snap.modes', 'small'), 'ms.ruler'] }] },
         { title: 'grp.layers', ctls: ['lay.panel', { stack: ['lay.showAll', 'lay.invert', 'lay.hideClick'] }] },
         { title: 'grp.edit', ctls: [{ stack: [cmds.split('ed.undo', 'ed.undoMenu', 'small'), cmds.split('ed.redo', 'ed.redoMenu', 'small'), 'ed.deleteLines'] }, { stack: ['ln.copy', 'ln.paste'] }] }
       ]
@@ -6010,8 +6135,8 @@ function buildShell(cmds: Commands): HTMLElement {
       groups: [
         { title: 'grp.newGroup', ctls: ['grp.new.area', 'grp.new.length', 'grp.new.count', 'grp.new.volume', { stack: ['grp.newFolder', 'grp.rename', 'grp.delete'] }, { stack: ['grp.duplicate', 'tpl.manage', 'grp.importCsv'] }, { stack: ['grp.formula'] }] },
         { title: 'grp.style', ctls: ['grp.color', 'grp.marker'] },
-        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', { stack: ['ms.byPoints', 'ms.byObject'] }, { stack: ['ms.finish', 'ms.undoPoint'] }] },
-        { title: 'grp.areas', ctls: ['ms.cutout', 'ms.room', { stack: ['ln.removeCutouts', 'ms.roomGap', 'ms.overlaps'] }] },
+        { title: 'grp.measure', ctls: ['ms.measure', 'ms.manual', { stack: ['ms.byPoints', 'ms.byRect', 'ms.byObject'] }, { stack: ['ms.finish', 'ms.undoPoint', 'ms.ruler'] }] },
+        { title: 'grp.areas', ctls: ['ms.cutout', 'ms.room', { stack: ['ln.mergeAreas', 'ln.removeCutouts'] }, { stack: ['ms.roomGap', 'ms.overlaps'] }] },
         { title: 'grp.snap', ctls: ['snap.toggle', snapGrid, { stack: ['snap.ortho', 'snap.polar', 'snap.polarStep'] }] },
         { title: 'grp.auto', ctls: ['ms.countSame', { stack: ['ms.countExact'] }] },
         { title: 'grp.lines', ctls: [{ stack: ['ln.move', 'ln.multiplier', 'ln.dims'] }, { stack: ['ln.copy', 'ln.copyBase', 'ln.paste'] }, { stack: ['ed.deleteLines', 'nav.zoomSel', 'ln.goto'] }, { stack: ['ln.editManual', 'zones.panel', 'ed.undo'] }] }
@@ -6024,7 +6149,7 @@ function buildShell(cmds: Commands): HTMLElement {
         navigate,
         { title: 'grp.views', ctls: ['view.save', 'view.views'] },
         layers,
-        { title: 'grp.display', ctls: ['view.background', 'view.monochrome', { stack: ['view.fonts'] }] },
+        { title: 'grp.display', ctls: ['view.background', 'view.monochrome', { stack: ['view.labels', 'view.labelNames', 'view.fonts'] }] },
         { title: 'grp.workArea', ctls: ['view.workArea', { stack: ['view.clearWorkArea'] }] },
         { title: 'grp.panels', ctls: [{ stack: ['view.left', 'view.bottom', 'view.details'] }, { stack: ['view.reset', 'view.ribbon'] }] }
       ]
@@ -6047,7 +6172,7 @@ function buildShell(cmds: Commands): HTMLElement {
         { title: 'grp.package', ctls: ['prj.importPackage', 'prj.exportPackage'] },
         { title: 'grp.exchange', ctls: ['prj.import', 'prj.export', { stack: ['prj.csv', 'prj.xlsx', 'prj.quantities'] }] },
         { title: 'grp.workbook', ctls: ['wb.panel', { stack: ['prj.variables', 'prj.boq'] }] },
-        { title: 'grp.output', ctls: [...(PRINT_PDF ? ['prj.print'] : []), 'chk.panel', { stack: ['app.errorLog'] }] },
+        { title: 'grp.output', ctls: ['prj.print', 'chk.panel', { stack: ['app.errorLog'] }] },
         { title: 'grp.templates', ctls: ['tpl.manage', { stack: ['grp.importCsv'] }] },
         { title: 'grp.settings', ctls: ['app.settings'] },
         { title: 'grp.help', ctls: ['app.shortcuts', 'app.about', { stack: ['app.clearCache'] }] }

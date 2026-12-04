@@ -250,6 +250,7 @@ export class LocalStore {
     tx.objectStore('projects').delete(id)
     tx.objectStore('records').delete(range(id))
     tx.objectStore('meta').delete(`undo:${id}`)
+    tx.objectStore('meta').delete(sheetViewsKey(id))
     await done(tx)
     if (this.synced?.id === id) this.synced = undefined
   }
@@ -268,6 +269,9 @@ export class LocalStore {
     return e ? { usage: e.usage ?? 0, quota: e.quota ?? 0 } : undefined
   }
 }
+
+/** Meta key of a project's last view of each sheet (kept per browser, deleted with the project). */
+export const sheetViewsKey = (projectId: string) => `sheetViews:${projectId}`
 
 function done(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {

@@ -15,7 +15,8 @@ export interface RevisionView {
   diff: RevisionDiff
 }
 
-export type MeasureMode = 'points' | 'object'
+/** How the measure and cut-out tools take a figure: point by point, a rectangle by two corners, or an object. */
+export type MeasureMode = 'points' | 'rect' | 'object'
 
 /**
  * Which drawings the measurements table shows: the drawing or the sheet on screen (follows it), or a chosen
@@ -43,6 +44,9 @@ export interface Preview {
   cut?: boolean
   /** Ortho / polar guide from the last point (drawn dashed). */
   guide?: { from: Pt; to: Pt }
+  /** The last length taken with the ruler and the sheet it was taken on (shown there until the next one or until
+   *  the tool stops). */
+  ruler?: { drawingId: string; layoutId: string; points: Pt[] }
   /** Measurements about to be pasted, following the cursor. */
   ghost?: { points: Pt[]; closed: boolean; count?: boolean }[]
 }

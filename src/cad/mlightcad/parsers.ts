@@ -9,7 +9,7 @@ import { cacheKey, getParsed, putParsed } from './parseCache'
 import { normalizeModel } from './ocs'
 
 /** Parser identity in cache keys: a new parser version re-parses every drawing. */
-const PARSER_VERSION = 'libredwg-converter@3.15.21/libredwg-web@0.8.3'
+const PARSER_VERSION = 'libredwg-converter@3.16.11/libredwg-web@0.9.7'
 
 /**
  * LibreDWG converter that keeps the parse result of each file (by content) in a local cache:

@@ -3,7 +3,6 @@
 import {
   acapNotificationCenter,
   AcApDocManager,
-  AcApRasterImageConvertor,
   AcApFontUtil,
   AcApI18n,
   AcApLayerService,
@@ -32,6 +31,7 @@ import {
   AcDbHatch,
   acdbHostApplicationServices,
   AcDbLine,
+  AcDbMInsertBlock,
   AcDbOsnapMode,
   acdbOsnapModesToMask,
   AcDbPolyline,
@@ -57,11 +57,12 @@ import type {
   CadLayer,
   CadLayout,
   EngineNotice,
-  EngineSnapshot,
   GetPointOptions,
   LineworkPart,
   OpenedDrawing,
   OpenProgress,
+  PdfPage,
+  PdfPageRequest,
   PickedObject,
   PickOptions,
   PointResult,
@@ -71,6 +72,7 @@ import type {
   XrefAttachResult,
   XrefFileSource
 } from '../engine'
+import { pdfPlacement } from './pdfLayout'
 import { registerDwgParser } from './parsers'
 import { cacheInfo, clearParsed } from './parseCache'
 import { drawingDigest, paperViewport } from './digest'
@@ -176,7 +178,7 @@ function progressOf(e: AcDbProgressdEventArgs): OpenProgress {
 export class MlightcadEngine implements CadEngine {
   readonly info: CadEngineInfo = {
     name: 'mlightcad cad-simple-viewer',
-    version: '1.7.8',
+    version: '1.8.2',
     licenses: [
       { component: '@mlightcad/cad-simple-viewer, three-renderer, data-model', license: 'MIT' },
       { component: '@mlightcad/libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
@@ -228,6 +230,8 @@ export class MlightcadEngine implements CadEngine {
       baseUrl: this.opts.assetsBaseUrl,
       useMainThreadDraw: !this.opts.drawInWorkers,
       builtinOpenFileDialog: false,
+      // the engine's own toolbar and dock palettes (on by default since 1.8): the app has its own
+      simpleUi: false,
       webworkerFileUrls: {
         mtextRender: `${this.opts.workersUrl}mtext-renderer-worker.js`,
         dwgParser: `${this.opts.workersUrl}libredwg-parser-worker.js`
@@ -568,7 +572,7 @@ export class MlightcadEngine implements CadEngine {
     // font file names of the text styles keep their extension: SHX or TrueType
     const styleRaw = new Map<string, string>()
     for (const st of this.db.tables.textStyleTable.newIterator()) {
-      const ext = (st as unknown as { extendedFont?: string }).extendedFont
+      const ext = st.textStyle.extendedFont
       for (const raw of [st.fileName, st.bigFontFileName, ext]) {
         const name = fontKey(raw)
         if (raw && name && !styleRaw.has(name)) styleRaw.set(name, raw)
@@ -676,7 +680,7 @@ export class MlightcadEngine implements CadEngine {
   private applyFontMapping(redraw = true): Promise<boolean> {
     for (const raw of Object.keys(this.view.missedData.fonts ?? {})) this.fontSpellings.add(raw)
     for (const st of this.db.tables.textStyleTable.newIterator()) {
-      const ext = (st as unknown as { extendedFont?: string }).extendedFont
+      const ext = st.textStyle.extendedFont
       for (const raw of [st.fileName, st.bigFontFileName, ext]) if (raw) this.fontSpellings.add(raw)
     }
     const map = spelledFontMapping(this.fontMap, this.fontSpellings)
@@ -931,13 +935,17 @@ export class MlightcadEngine implements CadEngine {
     this.emit('viewChanged')
   }
 
-  /** Extents of the entities of the active paper layout; undefined for model space or an empty sheet. */
+  /** Extents of the entities of the active paper layout shown (on a layer that is on and not frozen); undefined
+   *  for model space or an empty sheet. Hidden objects are left out: far-away rubbish on a switched-off layer
+   *  would otherwise shrink the sheet to a dot (fit, print of the whole sheet). */
   private layoutExtents(model = false): Box | undefined {
     const id = this.activeLayoutId()
     const btr = this.db.tables.blockTable.getIdAt(id)
     if (!btr || (btr.isModelSapce && !model)) return undefined
+    const shown = this.layerShown()
     const b: Box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
     for (const e of btr.newIterator()) {
+      if (!e.visibility || !shown(e.layer)) continue
       try {
         const x = e.geometricExtents
         if (!x || ![x.min.x, x.min.y, x.max.x, x.max.y].every(Number.isFinite)) continue
@@ -965,22 +973,71 @@ export class MlightcadEngine implements CadEngine {
     this.zoomBox(b, 1)
     this.emit('viewChanged')
   }
-  async snapshot(b: Box, longSide: number): Promise<EngineSnapshot | undefined> {
-    if (!this.isOpen) return undefined
-    // the engine's off-screen render: the camera framed on the box, the live view left as it is
-    const url = await new AcApRasterImageConvertor('png').captureToDataUrl(new AcGeBox2d({ x: b.minX, y: b.minY }, { x: b.maxX, y: b.maxY }), Math.min(8192, Math.max(64, Math.round(longSide))))
-    if (!url) return undefined
-    const img = new Image()
-    img.src = url
-    await img.decode()
-    const c = document.createElement('canvas')
-    c.width = img.naturalWidth
-    c.height = img.naturalHeight
-    const g = c.getContext('2d', { willReadFrequently: true })
-    if (!g) return undefined
-    g.drawImage(img, 0, 0)
-    const bg = this.view.backgroundColor
-    return { width: c.width, height: c.height, data: g.getImageData(0, 0, c.width, c.height).data, background: [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255] }
+  sheetExtents(): Box | undefined {
+    return this._isOpen ? this.layoutExtents(true) : undefined
+  }
+
+  exportPdfPage(r: PdfPageRequest): Promise<PdfPage | undefined> {
+    return this.exclusive(async () => {
+      if (!this._isOpen) return undefined
+      // the PDF packages are loaded on the first print only
+      const [core, renderer] = await Promise.all([import('@mlightcad/cad-pdf-core'), import('@mlightcad/pdf-renderer')])
+      const db = this.db
+      const fitBox = { min: { x: r.box.minX, y: r.box.minY }, max: { x: r.box.maxX, y: r.box.maxY } }
+      const options = core.acexPdfBuildRendererOptions(db, {
+        title: r.title,
+        modelSpaceFit: 'display',
+        displayBox: fitBox,
+        exportLayouts: false,
+        textMode: 'text',
+        colorMode: r.mono ? 'monochrome' : 'color',
+        fontMapping: spelledFontMapping(this.fontMap, this.fontSpellings),
+        textFontResolver: name => this.cadTextFont(name)
+      })
+      const data = await renderer.exportDatabaseToPdf(db, {
+        ...options,
+        blockId: this.activeLayoutId(),
+        paper: { widthMm: r.widthPt / renderer.PDF_POINTS_PER_MM, heightMm: r.heightPt / renderer.PDF_POINTS_PER_MM },
+        fitBox
+      })
+      // the renderer takes INSUNITS, 4 (mm) when the drawing has none (see createConfiguredRenderer)
+      const at = pdfPlacement(r.box, r.widthPt, r.heightPt, renderer.drawingUnitsToPdfPoints(db.insunits ?? 4))
+      return { data, ...at }
+    })
+  }
+
+  fontProgram(name: string): Promise<Uint8Array | undefined> {
+    return this.embeddableFont(name)
+  }
+
+  /**
+   * Font program for a text of the drawing printed as PDF text: the font itself, else the replacement the
+   * app chose for it. Not the engine's `getReplacementFontName` (it records a missing use and posts a
+   * notice); a font without a program is printed as vector glyphs.
+   */
+  private cadTextFont(name: string): Promise<Uint8Array | undefined> {
+    const key = fontKey(name)
+    const replacement = key && Object.prototype.hasOwnProperty.call(this.fontMap, key) ? this.fontMap[key] : undefined
+    return this.embeddableFont(name).then(p => p ?? (replacement ? this.embeddableFont(replacement) : undefined))
+  }
+
+  /** TTF/OTF bytes of a catalog font: kept in this browser, else fetched from the catalog's place (and kept). */
+  private async embeddableFont(name: string): Promise<Uint8Array | undefined> {
+    const info = AcApFontUtil.findFontInfoByName(name)
+    if (!info || info.type !== 'mesh') return undefined
+    try {
+      const cached = await AcApFontUtil.getCachedMeshFontProgram(name)
+      if (cached?.byteLength) return cached
+      if (!info.url) return undefined
+      const res = await fetch(info.url)
+      if (!res.ok) return undefined
+      const buffer = await res.arrayBuffer()
+      if (!buffer.byteLength) return undefined
+      await AcApFontUtil.persistMeshFontProgram(buffer, info.file, [name, ...(info.name ?? [])].filter(Boolean)).catch(() => undefined)
+      return new Uint8Array(buffer)
+    } catch {
+      return undefined
+    }
   }
   /** Zoom to a box; `margin` > 1 leaves space around it. */
   private zoomBox(b: Box, margin: number): void {
@@ -1406,8 +1463,12 @@ export class MlightcadEngine implements CadEngine {
       if (e instanceof AcDbBlockReference) {
         const btr = e.blockTableRecord
         if (!btr) return
-        const cxf = compose(exf, fromMatrix4(e.blockTransform.elements))
-        for (const x of btr.newIterator()) add(x, cxf, depth + 1)
+        const bxf = fromMatrix4(e.blockTransform.elements)
+        // a MINSERT is all its copies (rows × columns, offsets in the parent's coordinates)
+        for (const off of arrayOffsets(e)) {
+          const cxf = compose(exf, compose([1, 0, 0, 1, off.x, off.y], bxf))
+          for (const x of btr.newIterator()) add(x, cxf, depth + 1)
+        }
         return
       }
       const g = this.geometryOf(e, exf === IDENTITY ? undefined : q => apply(exf, q), map)
@@ -1657,15 +1718,16 @@ export class MlightcadEngine implements CadEngine {
 
 // ---------------------------------------------------------------- helpers
 
-/** MINSERT: a block reference with rows × columns stands for that many copies. */
+/** MINSERT (`AcDbMInsertBlock` since data-model 1.16): a block reference with rows × columns stands for that many copies. */
 function arrayMultiplier(e: AcDbBlockReference): number {
-  return Math.max(1, e.columnCount || 1) * Math.max(1, e.rowCount || 1)
+  return e instanceof AcDbMInsertBlock ? Math.max(1, e.columns || 1) * Math.max(1, e.rows || 1) : 1
 }
 
 /** MINSERT: where its copies are, as offsets from its insertion point in the space holding it ([0,0] for one insert). */
 function arrayOffsets(e: AcDbBlockReference): Pt[] {
-  const cols = Math.max(1, e.columnCount || 1)
-  const rows = Math.max(1, e.rowCount || 1)
+  if (!(e instanceof AcDbMInsertBlock)) return [{ x: 0, y: 0 }]
+  const cols = Math.max(1, e.columns || 1)
+  const rows = Math.max(1, e.rows || 1)
   if (cols * rows === 1) return [{ x: 0, y: 0 }]
   const c = Math.cos(e.rotation || 0)
   const s = Math.sin(e.rotation || 0)

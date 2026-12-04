@@ -194,12 +194,25 @@ export interface CadFontChoice {
   source: 'repository' | 'browser'
 }
 
-export interface EngineSnapshot {
-  width: number
-  height: number
-  data: Uint8ClampedArray
-  /** The view's background, RGB. */
-  background: [number, number, number]
+/** A part of the active sheet wanted as one vector PDF page (for printing). */
+export interface PdfPageRequest {
+  /** World box to show. The engine fits it in the page, centred, and never enlarges past 1:1 by the drawing's units. */
+  box: Box
+  /** Page size, PDF points. */
+  widthPt: number
+  heightPt: number
+  /** Black lines on white paper instead of the drawing's colours. */
+  mono: boolean
+  title?: string
+}
+
+export interface PdfPage {
+  /** A PDF file of one page, `widthPt × heightPt`. */
+  data: Uint8Array
+  /** Where the drawing landed: a page point (PDF points, y up from the page's bottom) = world × scale + offset. */
+  scale: number
+  offsetX: number
+  offsetY: number
 }
 
 export interface CadEngineInfo {
@@ -233,11 +246,15 @@ export interface CadEngine {
   viewBox?(): Box
   /** Show exactly this part (no margin): restoring a saved view. */
   setViewBox?(b: Box): void
+  /** Extents of what is drawn on the active sheet (world); undefined when empty or unknown. */
+  sheetExtents?(): Box | undefined
+  /** A part of the active sheet as a vector PDF page, drawn off screen (the view does not move). For printing. */
+  exportPdfPage?(r: PdfPageRequest): Promise<PdfPage | undefined>
   /**
-   * A picture of a part of the active sheet (world box), `longSide` pixels on its longer side, drawn off screen
-   * (the view does not move): RGBA rows top to bottom, and the colour behind the drawing. For printing.
+   * The program (TTF/OTF bytes) of a font of the catalog (`fontCatalog`) or kept in this browser, for text the
+   * app adds to a PDF; undefined for SHX fonts and fonts that cannot be had.
    */
-  snapshot?(box: Box, longSide: number): Promise<EngineSnapshot | undefined>
+  fontProgram?(name: string): Promise<Uint8Array | undefined>
   zoomBy(factor: number): void
   /**
    * Turn of the view of the active sheet in degrees (0, 90, 180, 270; counter-clockwise), for this session.

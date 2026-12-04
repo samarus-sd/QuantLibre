@@ -84,6 +84,17 @@ export function overlapOfShapes(a: readonly Shape[], b: readonly Shape[]): Shape
   return toShapes(pc.intersection(ga, gb))
 }
 
+/**
+ * Union of several sets of shapes with holes (net areas of measurements): the pieces it makes — one when
+ * they all touch along an edge or overlap, several when some lie apart. Throws only on input the library
+ * cannot handle (very rare, degenerate geometry): callers report it.
+ */
+export function unionShapes(sets: readonly (readonly Shape[])[]): Shape[] {
+  const gs = sets.map(toGeom).filter(g => g.length)
+  if (!gs.length) return []
+  return toShapes(pc.union(gs[0], ...gs.slice(1)))
+}
+
 function toGeom(shapes: readonly Shape[]): MultiPolygon {
   const out: MultiPolygon = []
   for (const s of shapes) {

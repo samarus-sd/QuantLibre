@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { strFromU8, unzipSync, unzlibSync, zipSync, strToU8 } from 'fflate'
+import { strFromU8, unzipSync, zipSync, strToU8 } from 'fflate'
 
 import { buildXlsx, colIndex, colName } from '../src/core/xlsx'
 import { fillXlsx, openXlsx, readSheet, XlsxError } from '../src/core/xlsxRead'
 import { parseXml, XmlError } from '../src/core/xml'
 import { projectXlsx, REPORT_DEFAULTS, reportOptions } from '../src/core/report'
 import { autoLinks, boqRows, boqValues, guessColumns } from '../src/core/boq'
-import { buildPdf, pdfString, upFiltered } from '../src/core/pdf'
-import { invertLightness, rgbOf, toPaper } from '../src/core/paper'
 import { buildPackage, readPackage } from '../src/core/package'
 import { emptyProject, ProjectStore } from '../src/core/project'
 import { Calc } from '../src/core/workbook'
@@ -247,61 +245,6 @@ describe('Excel report', () => {
     const styleOf = (text: string) => new RegExp(`<c [^>/]*s="(\\d+)"[^>/]*>(?:(?!</c>).)*${text}`, 's').exec(xml)?.[1]
     expect(styleOf('external')).toBe('15')
     expect(styleOf('M100 mortar')).toBe('9')
-  })
-})
-
-describe('PDF of raster pages', () => {
-  it('a valid structure: header, objects where the xref says, the picture inflates back', () => {
-    const w = 3
-    const hgt = 2
-    const rgb = new Uint8Array(w * hgt * 3).map((_, i) => (i * 37) & 255)
-    const pdf = buildPdf([{ widthPt: 595.28, heightPt: 841.89, width: w, height: hgt, rgb }], { title: 'План этажа', creator: 'QuantLibre' })
-    const text = new TextDecoder('latin1').decode(pdf)
-    expect(text.startsWith('%PDF-1.4\n')).toBe(true)
-    expect(text.trimEnd().endsWith('%%EOF')).toBe(true)
-    const startxref = Number(/startxref\n(\d+)/.exec(text)![1])
-    expect(text.slice(startxref, startxref + 4)).toBe('xref')
-    const offsets = [...text.slice(startxref).matchAll(/^(\d{10}) 00000 n $/gm)].map(m => Number(m[1]))
-    expect(offsets.length).toBe(6)
-    offsets.forEach((o, i) => expect(text.slice(o, o + `${i + 1} 0 obj`.length)).toBe(`${i + 1} 0 obj`))
-    expect(text).toContain(`/Title ${pdfString('План этажа')}`)
-    // the image stream: inflate and undo the "Up" predictor
-    const img = text.indexOf('/Subtype /Image')
-    const len = Number(/\/Length (\d+)/.exec(text.slice(img))![1])
-    const start = text.indexOf('stream\n', img) + 7
-    const raw = unzlibSync(pdf.slice(start, start + len))
-    expect(raw).toEqual(upFiltered(rgb, w, hgt))
-    const back = new Uint8Array(rgb.length)
-    for (let y = 0; y < hgt; y++)
-      for (let x = 0; x < w * 3; x++) back[y * w * 3 + x] = (raw[y * (w * 3 + 1) + 1 + x] + (y ? back[(y - 1) * w * 3 + x] : 0)) & 255
-    expect(back).toEqual(rgb)
-  })
-  it('text strings: ASCII escaped, anything else UTF-16BE', () => {
-    expect(pdfString('a(b)\\c')).toBe('(a\\(b\\)\\\\c)')
-    expect(pdfString('Ж')).toBe('<FEFF0416>')
-  })
-})
-
-describe('drawing on paper', () => {
-  const px = (...v: number[]) => new Uint8ClampedArray(v)
-  it('a dark background turns white, white lines black, colours keep their hue', () => {
-    const d = px(0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 0, 0, 0)
-    toPaper(d, [0, 0, 0], 'colour')
-    expect([...d.slice(0, 4)]).toEqual([255, 255, 255, 255])
-    expect([...d.slice(4, 8)]).toEqual([0, 0, 0, 255])
-    expect([...d.slice(8, 12)]).toEqual([255, 0, 0, 255]) // pure red keeps its lightness of one half
-    expect([...d.slice(12, 16)]).toEqual([255, 255, 255, 255]) // transparent: paper
-    expect(invertLightness(200, 100, 100)).toEqual([155, 55, 55])
-  })
-  it('on a light background only the background changes; monochrome makes lines black', () => {
-    const d = px(250, 250, 250, 255, 30, 120, 200, 255)
-    toPaper(d, [250, 250, 250], 'colour')
-    expect([...d]).toEqual([255, 255, 255, 255, 30, 120, 200, 255])
-    const m = px(0, 0, 0, 255, 255, 255, 0, 255, 20, 20, 20, 255)
-    toPaper(m, [0, 0, 0], 'mono')
-    expect([...m.slice(4, 7)]).toEqual([0, 0, 0])
-    expect(m[8]).toBeGreaterThan(100) // a faint edge stays grey
-    expect([...rgbOf(px(0, 0, 0, 0))]).toEqual([255, 255, 255])
   })
 })
 

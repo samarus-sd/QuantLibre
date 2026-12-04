@@ -127,7 +127,7 @@ A drawing may reference other drawings (xrefs).
 
 ### Opening a drawing
 
-Click a drawing in the tree. A progress panel shows the stages (reading the file, parsing, building objects, drawing, external references "k of n") and elapsed time. Clicking the same drawing again while it opens does not start a second opening. The last drawing and sheet you worked on reopen when you start the application. Parsed drawings are cached to open faster next time; **Clear drawing cache** on the Drawings tab frees that space (drawings and projects are not affected).
+Click a drawing in the tree. A progress panel shows the stages (reading the file, parsing, building objects, drawing, external references "k of n") and elapsed time. Clicking the same drawing again while it opens does not start a second opening. The last drawing and sheet you worked on reopen when you start the application. Each sheet opens with the view it had when you last looked at it (kept in this browser, per project); a sheet never shown before is fitted to the drawing. Parsed drawings are cached to open faster next time; **Clear drawing cache** on the Drawings tab frees that space (drawings and projects are not affected).
 
 ---
 
@@ -223,15 +223,19 @@ An area or a volume always shows its **perimeter** (cut-outs included) and a vol
 
 ### Colours
 
-Pick one of the colours in the group window or with the **Colour** drop-down (ribbon); the last square of the palette opens a colour picker. The selected group is highlighted on the drawing (thicker lines with a glow in the group colour) while the others are dimmed. Double-click a group to show its measurements.
+Pick one of the named colours (Blue, Red, Green, Purple, Orange, Teal, Mustard, Slate, Pink, Dark cyan) in the group window or with the **Colour** drop-down (ribbon). For a colour of your own, use the last square of the palette in the group window, or **Other colour…** in the drop-down: a window in the middle of the screen shows a sample, the system colour picker and the code (`#RRGGBB`, which you can type); **Apply** sets the colour, **Close** leaves it as it was. The drop-down shows the code of a group's own colour. The selected group is highlighted on the drawing (thicker lines with a glow in the group colour) while the others are dimmed. Double-click a group to show its measurements.
 
 ### Callouts on the drawing
 
 Point at a measurement on the drawing to see a callout on a short green leader: the group with its folders, the value, the perimeter of an area, the zones, the note and the review status. Only highlighted measurements answer: when a group or a folder is selected, the dimmed ones do not. Markers and lines win over the inside of an area, and of nested areas the smallest one is shown.
 
-A count by object (and "All such blocks") is shown as the counted objects themselves: a door block is drawn in the group colour line by line, and pointing anywhere on it shows its callout. This works on paper sheets too, for objects counted through a viewport. Count markers appear only while the Measure tool is on, to show what is already counted. Counts by points, objects no longer found on the sheet, and "all such blocks" counted through a viewport before 3 December 2026 (count again to get the objects) keep their markers.
+A count by object (and "All such blocks") is shown as the counted objects themselves: a door block is drawn in the group colour line by line (an array insert with all its copies), and pointing anywhere on it shows its callout. This works on paper sheets too, for objects counted through a viewport. A marker is drawn only where there is no object to show: counts by points, objects no longer found on the sheet, and "all such blocks" counted through a viewport before 3 December 2026 (count again to get the objects) keep their markers.
 
 Callouts appear only under the cursor (a few pixels around a line or marker are enough). The measurement under the cursor gets a white outline and a stronger glow. Callouts are hidden while a measuring tool is active and while points are dragged.
+
+### Labels
+
+**Labels** (View tab, group Display) keeps the value of every measurement on the drawing: an area in its middle, a length above its middle segment, a count over its marker with its number in the group ("#3"). **With group names** puts the group name before the value. Only the highlighted groups are labelled; the selected measurement and the one under the cursor show their own value or callout instead. Where labels would cover each other, the later ones are left out until you zoom in. The setting is kept in this browser.
 
 ### Count markers
 
@@ -262,7 +266,12 @@ Click points on the drawing.
 - **Area:** click the corners; close the outline with **Enter**, a right click, or by clicking the first point.
 - **Length:** click the points; finish with **Enter**, a right click, or **Finish**.
 - **Backspace** or **Ctrl+Z** removes the last point ("Undo point").
+- **Shift** held at the first click starts a rectangle (see below) without changing the mode.
 - The sheet must be calibrated for correct units (see [Calibration](#calibration)).
+
+### Rectangle
+
+**Rectangle** (next to By points and By object; Home and Measure tabs, and the banner above the drawing) takes a figure by two opposite corners, its sides along the sheet's axes. The rectangle follows the cursor with its value until the second click (with snap). In an area or volume group it is an area; in a length group, the perimeter of the rectangle. **Backspace** or **Esc** after the first corner takes it back. Cut-outs can be rectangles too.
 
 ### By object
 
@@ -285,10 +294,14 @@ Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works 
 
 **Cut-out** (key **X**; Home and Measure tabs) cuts a polygon out of areas and volumes: of the areas selected on the sheet, or else of every area of the active group on it.
 
-- **By points:** click the corners and close as for an area. **By object:** click a closed polyline or circle.
+- **By points:** click the corners and close as for an area. **Rectangle:** two opposite corners. **By object:** click a closed polyline or circle.
 - A cut inside an area makes a hole; one over its edge a notch. The value, the perimeter and the derived quantities follow. The tool stays on for the next cut until **Esc**.
 - An area cut into separate pieces becomes one measurement per piece (with the group, zones, note, multiplier and height of the original); one cut away entirely is deleted.
 - The table marks an area with cut-outs; Details shows the outline before the cut-outs and what they take away. **Take back cut-outs** (Details, row menu) makes the whole outline count again. Dragging points of the outline keeps the cut-outs. Each cut is one undo step.
+
+### Merging areas
+
+**Merge areas** (row menu of the table and of the drawing; Measure tab) makes the selected areas one measurement: their outline together, an overlap counted once, a gap left between them a cut-out. Select two or more areas (or volumes) that share an edge or overlap. They must be in one group and on one sheet, have the same multiplier, height and zones, lie in the same scale region and not wait for review after a revision; otherwise the status bar says what differs and nothing changes. The first of them keeps its number, note and zones; the notes of the others are added to its note. An area measured by object becomes "by points". One undo step.
 
 ### Room by click (experimental)
 
@@ -303,6 +316,10 @@ Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works 
 ### Overlapping areas
 
 Two areas of one group lying over each other count the same floor twice. When a new area (or a pasted or found room) overlaps another of its group, the status bar says by how much, with **Show**. **Check overlaps** (Measure tab) lists every overlap of the groups shown in the table (of all groups when none is shown) and hatches them red on the drawing until you switch it off; **Show** in the list opens the sheet with the pair selected.
+
+### Ruler
+
+**Ruler** (key **D**; Home and Measure tabs) measures a distance on the drawing without saving anything, and needs no group. Click points; **Enter** or a right click ends it and the status bar shows the length and the number of segments. The last length stays on the drawing, dashed, until the next one is ended or the tool stops (**Esc**). Shift at the first point gives the perimeter of a rectangle. The scale is the one a measurement in that place would get (its scale region, else the sheet). The ruler works on an earlier revision too.
 
 ### Snap
 
@@ -373,6 +390,7 @@ Type `3`, `1,5` or `2 × 3`; leave it empty (or 1) for none. The quantity of a m
 | Key | Action |
 |---|---|
 | Enter or right click | Finish the line or close the outline; with Manual, type a value without a place |
+| Shift + first click | A rectangle by two corners (By points) |
 | Backspace, Ctrl+Z | Remove the last point |
 | Esc | Cancel the current measurement or exit the tool |
 | Tab / Shift+Tab | Next or previous object or block level under the cursor |
@@ -555,6 +573,17 @@ Drawings that are in the project but not in this browser are not included in a p
 
 **CSV** exports the quantities as UTF-8 text with `;` as the separator, respecting the zone filter. Headers follow the interface language, and so does the decimal separator of the numbers (a comma in Spanish and Russian, which is what spreadsheets of those languages expect). Measurements not accepted after a revision are listed separately and are not part of the totals. *Measured* is the value measured, *×* its multiplier and *Exact* the quantity (measured × multiplier); the rounded column follows the rounding of the project. When groups have heights or widths, or areas, the CSV has *Height* and *Width* columns and one column per derived quantity (perimeter, area × height, volume…), multiplied like the quantity and summed in the total rows. *Changed* and *By* say when the measurement was last changed (or made) and by whom. The *Input* column holds what was typed for a manual value (`3.2 × 4.5`), and each group with manual values has an "of which manual (N)" row under its total.
 
+### Print to PDF
+
+**Print to PDF** (File menu, the Output group of the Project tab, or **Ctrl+P**) saves the sheet shown as a one-page PDF: the drawing with the measurements drawn over it. Choose:
+
+- **Paper** (A4 to A0, Letter, Tabloid) and **orientation**.
+- **What to print**: what is shown now, the whole sheet (the objects on layers that are on), or where the measurements are. The drawing is fitted to the page and is never enlarged beyond its own scale.
+- **Drawing**: in colour on white, or black and white. The measurements keep their group colours either way.
+- **Labels with the values** (optionally **with group names**), as on the screen, and a **legend with totals**: each group drawn on the sheet with what it adds up to there. When the groups do not fit, the legend ends with "… and N more".
+
+The measurements of the sheet are printed, the zone filter applied. The page also has a title block with the project, the drawing, the sheet and the date. The drawing stays vector, and its text stays text when the font source has a TrueType font for it (the font is embedded in the PDF); text no available font can write is printed as a picture. The first print in a session loads the print module, which takes a few seconds.
+
 ---
 
 ## 12. Workbook and reports
@@ -641,6 +670,7 @@ Press **?** in the application for the full list.
 | N | Manual value |
 | X | Cut-out |
 | R | Room by click |
+| D | Ruler |
 | F | Fit (show everything) |
 | + / − | Zoom in / out |
 | Z | Zoom window |
@@ -660,6 +690,7 @@ Press **?** in the application for the full list.
 | Delete | Delete the selected item or measurements |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+S | Save the project to a file |
+| Ctrl+P | Print the sheet to PDF |
 | Ctrl+G | Go to a measurement by its ID |
 | Ctrl+click, Shift+click | Multi-select in trees and the table |
 | Ctrl+F1 | Collapse or expand the ribbon |

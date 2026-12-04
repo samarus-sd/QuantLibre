@@ -45,6 +45,8 @@ export interface ToolContext {
   overlapsAfter?(lineIds: readonly string[]): void
   /** Room by click: the widest opening (door) closed, metres. */
   roomGap?(): number
+  /** Is Shift held down now (a first point clicked with it starts a rectangle)? */
+  shiftHeld?(): boolean
 }
 
 export type RegionScaleChoice = { kind: 'ratio'; n: number } | { kind: 'calibrate' } | { kind: 'notToScale' }
@@ -348,13 +350,13 @@ export const measureTool: Tool = {
 async function collectPoints(
   ctx: ToolContext,
   token: ToolToken,
-  o: { closed: boolean; min: number; color: string; hint: string; kind?: GroupKind; depth?: number; cut?: boolean }
+  o: { closed: boolean; min: number; color: string; hint: string; kind?: GroupKind; depth?: number; cut?: boolean; rect?: boolean }
 ): Promise<Pt[] | 'exit' | 'cancel'> {
   const pts: Pt[] = []
   ctx.session.setPreview({ points: [], closed: o.closed, color: o.color, hover: undefined, kind: o.kind, depth: o.depth, cut: o.cut })
-  ctx.hint(o.hint)
+  ctx.hint(o.rect ? t('tool.hint.rect') : o.hint)
   for (;;) {
-    const r = await getSnappedPoint(ctx, pts.length ? t('tool.prompt.next') : t('tool.prompt.first'), true, pts[pts.length - 1], true)
+    const r = await getSnappedPoint(ctx, pts.length ? t('tool.prompt.next') : o.rect ? t('tool.prompt.corner1') : t('tool.prompt.first'), true, pts[pts.length - 1], true)
     if (token.cancelled) return 'exit'
     if (token.undoPoint) {
       // Backspace / Ctrl+Z: drop the last point and keep measuring
@@ -371,6 +373,15 @@ async function collectPoints(
         if (Math.hypot(a.x - b.x, a.y - b.y) < 10) break
       }
       if (pts.length && dist(r.p, pts[pts.length - 1]) === 0) continue
+      // a rectangle: the rectangle mode, or Shift held at the first point
+      if (!pts.length && (o.rect || ctx.shiftHeld?.())) {
+        const box = await rectCorner(ctx, token, r.p, o.closed)
+        if (box === 'exit') return 'exit'
+        if (box !== 'back') return box
+        ctx.hint(o.rect ? t('tool.hint.rect') : o.hint)
+        ctx.session.setPreview({ points: [], cursor: undefined, snap: undefined })
+        continue
+      }
       pts.push(r.p)
       ctx.session.setPreview({ points: [...pts] })
       continue
@@ -387,9 +398,58 @@ async function collectPoints(
   return pts
 }
 
+/** The corners of a rectangle from `a` to `c` (its sides along the axes of the sheet). */
+const rectPts = (a: Pt, c: Pt): Pt[] => [a, { x: c.x, y: a.y }, c, { x: a.x, y: c.y }]
+
+/**
+ * The opposite corner of a rectangle from its first corner `a`, shown as it follows the cursor (with snap).
+ * The figure: an outline (`closed`), or its perimeter as a closed polyline (a length). `back` — Backspace or
+ * Esc: the first corner is taken back; `exit` — the tool was stopped.
+ */
+async function rectCorner(ctx: ToolContext, token: ToolToken, a: Pt, closed: boolean): Promise<Pt[] | 'back' | 'exit'> {
+  const figure = (c: Pt) => (closed ? rectPts(a, c) : [...rectPts(a, c), a])
+  ctx.hint(t('tool.hint.rectCorner'))
+  ctx.session.setPreview({ points: [a], cursor: undefined, snap: undefined, guide: undefined })
+  let pending: Pt | undefined
+  let scheduled = false
+  const onMove = (p: Pt) => {
+    pending = p
+    if (scheduled) return
+    scheduled = true
+    requestAnimationFrame(() => {
+      scheduled = false
+      if (!pending || ctx.session.state.tool === 'idle') return
+      const s = snapOf(ctx, pending)
+      ctx.session.setPreview({ points: figure(s?.p ?? pending), cursor: undefined, snap: s ?? undefined })
+    })
+  }
+  for (;;) {
+    const r = await ctx.engine.getPoint({ prompt: t('tool.prompt.corner2'), allowDone: true, noSnap: true, onMove })
+    pending = undefined
+    if (token.cancelled) return 'exit'
+    if (token.undoPoint || r.kind !== 'point') {
+      token.undoPoint = false
+      token.finish = false
+      return 'back'
+    }
+    const c = snapOf(ctx, r.p)?.p ?? r.p
+    if (!inWorkArea(ctx, c)) {
+      ctx.status(t('tool.outsideWorkArea'), 'warn')
+      continue
+    }
+    if (c.x === a.x || c.y === a.y) {
+      ctx.status(t('tool.rectFlat'), 'warn')
+      continue
+    }
+    ctx.session.setPreview({ points: figure(c), snap: undefined })
+    return figure(c)
+  }
+}
+
 async function pointsStep(ctx: ToolContext, token: ToolToken, g: DimensionGroup): Promise<'continue' | 'exit'> {
   const closed = isAreaKind(g.kind)
   const r = await collectPoints(ctx, token, {
+    rect: ctx.session.state.mode === 'rect',
     closed,
     min: closed ? 3 : 2,
     color: g.color,
@@ -834,7 +894,7 @@ export const cutoutTool: Tool = {
         }
         cut = q.outline
       } else {
-        const r = await collectPoints(ctx, token, { closed: true, min: 3, color: CUT_COLOR, hint: t('tool.hint.cutout', { what }), cut: true })
+        const r = await collectPoints(ctx, token, { closed: true, min: 3, color: CUT_COLOR, hint: t('tool.hint.cutout', { what }), cut: true, rect: ctx.session.state.mode === 'rect' })
         if (r === 'exit') return
         if (r === 'cancel') continue
         cut = r
@@ -957,6 +1017,38 @@ export const workAreaTool: Tool = {
     if (!(box.maxX > box.minX && box.maxY > box.minY)) return
     ctx.session.set({ workArea: { drawingId: sheet.drawingId, layoutId: sheet.layoutId, box } })
     ctx.status(t('tool.workAreaSet'))
+  }
+}
+
+/** Colour of the ruler (a length shown, not saved). */
+export const RULER_COLOR = '#ea580c'
+
+/**
+ * Ruler: a length taken on the sheet and only shown — nothing is saved, no group is needed. Point by
+ * point (Shift at the first point: a rectangle's perimeter); Enter or a right click ends it. The last one
+ * stays on the sheet until the next is ended or the tool stops. The scale is the one a measurement there
+ * would get (its scale region, else the sheet).
+ */
+export const rulerTool: Tool = {
+  id: 'ruler',
+  async run(ctx, token) {
+    while (!token.cancelled) {
+      const r = await collectPoints(ctx, token, { closed: false, min: 2, color: RULER_COLOR, hint: t('tool.hint.ruler'), kind: 'length' })
+      if (r === 'exit') return
+      if (r === 'cancel') continue
+      ctx.session.setPreview({ points: [], cursor: undefined, snap: undefined })
+      // the sheet the points were taken on: the user may have switched sheets while the tool waited
+      const sheet = ctx.sheet()
+      if (!sheet) return
+      const sc = ctx.store.scaleFor(sheet.drawingId, sheet.layoutId, r)
+      if (sc.notToScale) {
+        ctx.status(t('tool.notToScale', { name: scaleRegionName(sc.region!) }), 'warn')
+        continue
+      }
+      ctx.session.setPreview({ ruler: { drawingId: sheet.drawingId, layoutId: sheet.layoutId, points: r } })
+      const segments = r.length - 1
+      ctx.status(t('tool.ruler.result', { value: fmt(polylineLength(r) * sc.mpu, 3), unit: t('unit.length'), n: segments }) + (sc.crossing ? t('tool.crossesRegions') : ''), sc.crossing ? 'warn' : 'info')
+    }
   }
 }
 
