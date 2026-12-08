@@ -1,0 +1,63 @@
+# Contributor License Agreement check.
+#
+# Every pull request author must accept the QuantLibre Individual Contributor
+# License Agreement once, by posting the acceptance comment in a pull request.
+# Acceptances are stored in signatures/icla-v1.0.json on the cla-signatures
+# branch, keyed by GitHub account ID, so a contributor signs only once.
+#
+# Security: this workflow runs with a write token on pull_request_target.
+# It must never check out or run code from the pull request.
+
+name: CLA
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, closed]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    name: CLA
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       github.event.comment.user.type != 'Bot' &&
+       (github.event.comment.body == 'recheck' ||
+        contains(github.event.comment.body, 'Individual Contributor License Agreement')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write        # re-run the failed check after a contributor signs
+      contents: write       # record signatures on the cla-signatures branch
+      pull-requests: write  # comment on and lock pull requests
+      statuses: write
+    steps:
+      - name: Check CLA acceptance
+        # DataDog's maintained fork of contributor-assistant/github-action
+        # (CLA Assistant Lite), pinned to the v2.6.2 commit.
+        uses: DataDog/contributor-assistant-github-action@627250dcdab9def82b7078665b588f5bfc6015b4 # v2.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          branch: cla-signatures
+          path-to-signatures: signatures/icla-v1.0.json
+          path-to-document: https://gist.github.com/samarus-sd/3f920403aa4932ffea193b20a60b10ed/a5aaaff93b2c41922808edd9de08f3099d63fd2a
+          allowlist: samarus-sd,dependabot[bot],github-actions[bot]
+          custom-pr-sign-comment: I have read the QuantLibre Individual Contributor License Agreement, version 1.0, and I accept it.
+          custom-notsigned-prcomment: >-
+            Thank you for your contribution. Before it can be merged, $you need to accept the
+            [QuantLibre Individual Contributor License Agreement, version 1.0](https://gist.github.com/samarus-sd/3f920403aa4932ffea193b20a60b10ed/a5aaaff93b2c41922808edd9de08f3099d63fd2a).
+            You keep the copyright in your contribution. You accept the agreement once, and it covers
+            all your past and future contributions to QuantLibre. To accept it, post a comment in this
+            pull request with exactly the text below.<br/>
+          custom-allsigned-prcomment: All contributors have accepted the Contributor License Agreement. ✅
+          signed-commit-message: $contributorName accepted the CLA v1.0 in $owner/$repo#$pullRequestNo
+          create-file-commit-message: Create CLA v1.0 signature file
+          lock-pullrequest-aftermerge: true
