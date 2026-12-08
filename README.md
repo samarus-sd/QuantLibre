@@ -44,15 +44,33 @@ npm run dev          # http://127.0.0.1:5180
 - No analytics, no cookies, no third-party scripts.
 - Clearing the site data in the browser deletes the projects: use project packages as backups.
 
-## Licensing
+## License
 
-| Component | License |
-|---|---|
-| QuantLibre source code | *to be decided* — see below |
-| mlightcad viewer, renderer and data model | MIT |
-| LibreDWG (DWG parser, via `@mlightcad/libredwg-converter`) | **GPL-3.0** |
-| three.js, immer, fflate, lodash-es | MIT |
-| polygon-clipping (cut-outs, overlaps) and its dependency splaytree | MIT |
-| robust-predicates (dependency of polygon-clipping) | Unlicense |
+Copyright © 2026 Sergei Sorvenkov
 
-As long as the bundled DWG parser is LibreDWG, the distributed application as a whole is subject to the GPL-3.0. The parser is isolated in `src/cad/mlightcad/parsers.ts` and can be replaced. Icons are drawn after [Lucide](https://lucide.dev) shapes (ISC).
+QuantLibre is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+QuantLibre is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the [GNU General Public License](LICENSE) for more details.
+
+This repository is the complete source code of the application, including its build configuration; the published web application is built from it.
+
+### Third-party components
+
+The application includes the following components under their own licenses:
+
+| Component | License | Source |
+|---|---|---|
+| LibreDWG DWG parser: `@mlightcad/libredwg-web` (WebAssembly build of [LibreDWG](https://github.com/LibreDWG/libredwg)) and `@mlightcad/libredwg-converter` | GPL-3.0 | [libredwg-web](https://github.com/mlightcad/libredwg-web), [realdwg-web](https://github.com/mlightcad/realdwg-web) |
+| mlightcad viewer, renderer, data model, PDF and text components | MIT | [cad-viewer](https://github.com/mlightcad/cad-viewer), [realdwg-web](https://github.com/mlightcad/realdwg-web) |
+| `@mlightcad/emf-converter` | Apache-2.0 | npm |
+| three.js, immer, fflate, lodash-es, pdf-lib, opentype.js, polygon-clipping, splaytree and their dependencies | MIT | npm |
+| idb | ISC | npm |
+| polybool, tslib | 0BSD | npm |
+| pako | MIT and Zlib | npm |
+| robust-predicates | Unlicense | npm |
+
+The exact versions are pinned in `package-lock.json`. Icons are drawn after [Lucide](https://lucide.dev) shapes (ISC).
+
+## Contributing
+
+Bug reports and suggestions are welcome as issues. Code contributions will be accepted under a contributor license agreement (CLA), which is being prepared; until it is published, please open an issue instead of a pull request.

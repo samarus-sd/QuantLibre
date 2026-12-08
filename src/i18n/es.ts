@@ -172,6 +172,8 @@ export const es: Record<MessageKey, string> = {
   'dlg.categoryName': 'Nombre de la categoría (planta, sector, estancia…)',
   'dlg.calibrate': 'Calibración de la hoja',
   'dlg.calibrate.label': 'Distancia entre los puntos, m (ahora {value} m)',
+  'about.license': 'QuantLibre es software libre: puede redistribuirlo y modificarlo según la Licencia Pública General de GNU, versión 3 o (a su elección) cualquier versión posterior. Se ofrece SIN NINGUNA GARANTÍA. Licencia:',
+  'about.source': 'Código fuente:',
   'about.storage': 'Los planos y proyectos se guardan solo en este navegador (IndexedDB). No se necesita servidor, registro ni cuenta.',
   'about.engine': 'Motor CAD:',
   'about.formats': 'formatos',

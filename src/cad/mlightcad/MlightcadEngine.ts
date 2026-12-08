@@ -181,7 +181,7 @@ export class MlightcadEngine implements CadEngine {
     version: '1.8.2',
     licenses: [
       { component: '@mlightcad/cad-simple-viewer, three-renderer, data-model', license: 'MIT' },
-      { component: '@mlightcad/libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
+      { component: '@mlightcad/libredwg-web, libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
       { component: 'three.js', license: 'MIT' }
     ],
     formats: ['dwg', 'dxf']

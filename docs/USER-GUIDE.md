@@ -36,6 +36,8 @@ QuantLibre runs entirely in your browser. There is no server to install, no regi
 
 **Supported browsers.** Modern browsers with WebGL and WebAssembly (tested in Chromium).
 
+**License.** QuantLibre is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **File → About** shows the license, a link to the source code and the licenses of the components it includes.
+
 ---
 
 ## 2. Interface overview

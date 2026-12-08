@@ -82,6 +82,11 @@ import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, rulerTool, se
 import type { XrefFileSource } from '../cad/engine'
 
 export const APP_VERSION = '0.2.0'
+/** Complete source code of the application (GPL: shown next to the application in About). */
+/** Copyright holder (legal notice, not translated). */
+export const COPYRIGHT = 'Copyright © 2026 Sergei Sorvenkov'
+export const SOURCE_URL = 'https://github.com/samarus-sd/QuantLibre'
+const GPL_URL = 'https://www.gnu.org/licenses/gpl-3.0.html'
 const MAX_FILE_MB = 512
 const ACCEPT = ['.dwg', '.dxf']
 const LOCALE_KEY = 'quantlibre.locale'
@@ -3742,6 +3747,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const i = engine.info
     infoDlg(t('app.about'), [
       h('p', null, h('b', null, `QuantLibre ${APP_VERSION}`), ` — ${t('app.tagline')}.`),
+      h('p', null, COPYRIGHT),
+      h('p', null, t('about.license'), ' ', h('a', { href: GPL_URL, target: '_blank', rel: 'noopener noreferrer' }, 'GNU GPL v3')),
+      h('p', null, h('b', null, `${t('about.source')} `), h('a', { href: SOURCE_URL, target: '_blank', rel: 'noopener noreferrer' }, SOURCE_URL)),
       h('p', null, t('about.storage')),
       h('p', null, h('b', null, `${t('about.engine')} `), `${i.name} ${i.version}; ${t('about.formats')}: ${i.formats.join(', ')}`),
       h('table', { class: 'lic' }, ...i.licenses.map(l => h('tr', null, h('td', null, l.component), h('td', null, l.license)))),

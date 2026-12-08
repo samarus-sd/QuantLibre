@@ -179,6 +179,8 @@ export const en = {
   'dlg.categoryName': 'Category name (floor, section, room…)',
   'dlg.calibrate': 'Sheet calibration',
   'dlg.calibrate.label': 'Distance between the points, m (now {value} m)',
+  'about.license': 'QuantLibre is free software: you can redistribute and modify it under the GNU General Public License, version 3 or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY. License:',
+  'about.source': 'Source code:',
   'about.storage': 'Drawings and projects are stored only in this browser (IndexedDB). No server, registration or account is needed.',
   'about.engine': 'CAD engine:',
   'about.formats': 'formats',
