@@ -73,4 +73,4 @@ The exact versions are pinned in `package-lock.json`. Icons are drawn after [Luc
 
 ## Contributing
 
-Bug reports and suggestions are welcome as issues. Code contributions will be accepted under a contributor license agreement (CLA), which is being prepared; until it is published, please open an issue instead of a pull request.
+Bug reports and suggestions are welcome as issues. Code and documentation contributions are accepted under the [Contributor License Agreement](CLA.md): you keep the copyright in your contribution and allow it to be used in QuantLibre under the GPL and other licenses. You will be asked to accept it on your first pull request.
