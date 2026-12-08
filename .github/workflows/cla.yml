@@ -49,7 +49,7 @@ jobs:
           branch: cla-signatures
           path-to-signatures: signatures/icla-v1.0.json
           path-to-document: https://gist.github.com/samarus-sd/3f920403aa4932ffea193b20a60b10ed/a5aaaff93b2c41922808edd9de08f3099d63fd2a
-          allowlist: samarus-sd,dependabot[bot],github-actions[bot]
+          allowlist: dependabot[bot],github-actions[bot]
           custom-pr-sign-comment: I have read the QuantLibre Individual Contributor License Agreement, version 1.0, and I accept it.
           custom-notsigned-prcomment: >-
             Thank you for your contribution. Before it can be merged, $you need to accept the
