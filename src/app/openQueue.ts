@@ -14,14 +14,18 @@ export interface OpenRequest<O> {
 export class OpenQueue<O> {
   private current?: { id: string; done: Promise<void>; override: boolean }
   private waiting?: OpenRequest<O> & { resolve: () => void }
+  private settling = false
 
   /**
    * @param run   opens a drawing (the queue awaits it; its errors are the caller's)
    * @param joined called when a request joined the open of the same drawing, after that open finished
+   * @param superseding called when the open in progress is superseded (a newer request waits, or `settle`):
+   *   what it still waits for can give way
    */
   constructor(
     private readonly run: (r: OpenRequest<O>) => Promise<void>,
-    private readonly joined: (r: OpenRequest<O>) => void = () => undefined
+    private readonly joined: (r: OpenRequest<O>) => void = () => undefined,
+    private readonly superseding: () => void = () => undefined
   ) {}
 
   /** A drawing is being opened. */
@@ -29,12 +33,19 @@ export class OpenQueue<O> {
     return !!this.current
   }
 
+  /** A newer request, or `settle`, waits for the open in progress: what that open still does can stop. */
+  get superseded(): boolean {
+    return !!this.waiting || this.settling
+  }
+
   request(r: OpenRequest<O>): Promise<void> {
     const c = this.current
     if (c && c.id === r.id && !r.override && !c.override) return c.done.then(() => this.joined(r))
     if (c) {
       this.waiting?.resolve() // superseded by this newer request
-      return new Promise(resolve => (this.waiting = { ...r, resolve }))
+      const p = new Promise<void>(resolve => (this.waiting = { ...r, resolve }))
+      this.superseding()
+      return p
     }
     const done = this.run(r).finally(() => {
       this.current = undefined
@@ -50,6 +61,13 @@ export class OpenQueue<O> {
   async settle(): Promise<void> {
     this.waiting?.resolve()
     this.waiting = undefined
-    while (this.current) await this.current.done.catch(() => undefined)
+    if (!this.current) return
+    this.settling = true
+    this.superseding()
+    try {
+      while (this.current) await this.current.done.catch(() => undefined)
+    } finally {
+      this.settling = false
+    }
   }
 }

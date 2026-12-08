@@ -1,0 +1,45 @@
+diff --git a/node_modules/@mlightcad/three-renderer/dist/index.js b/node_modules/@mlightcad/three-renderer/dist/index.js
+index 7b1ce95..25e8099 100644
+--- a/node_modules/@mlightcad/three-renderer/dist/index.js
++++ b/node_modules/@mlightcad/three-renderer/dist/index.js
+@@ -3127,7 +3127,7 @@ class ne extends v {
+     const t = rs.copy(this.matrix).multiply(e.matrix);
+     this.collapseInverseParentTransformIntoPlacement(e);
+     const i = q.getInstance(), n = this.resolveMeshGlyphBatchObjectId(), r = typeof i.getMeshGlyphInstancing == "function" && i.getMeshGlyphInstancing();
+-    !this.shouldSkipMeshGlyphInstancing() && r && !!n ? (this.updateMatrixWorld(!0), e.updateMatrixWorld(!0), this.captureMeshGlyphSelectionBox(e), i.enqueueMeshGlyphPlacementsFromObject(e, {
++    !this.shouldSkipMeshGlyphInstancing() && r && !!n ? (this.parent?.updateWorldMatrix(!1, !1, !0), this.updateMatrixWorld(!0), e.updateMatrixWorld(!0), this.captureMeshGlyphSelectionBox(e), i.enqueueMeshGlyphPlacementsFromObject(e, {
+       // INSERT attributes must key by the INSERT objectId so pick/highlight
+       // match the selectable database entity (not the ATTRIB handle).
+       objectId: n,
+@@ -3163,7 +3163,7 @@ class ne extends v {
+         n,
+         i.matrixWorld
+       );
+-    }), !t.isEmpty() && (this.parent && (this.parent.updateMatrixWorld(!0), qi.copy(this.parent.matrixWorld).invert(), t.applyMatrix4(qi)), this._wcsBbox.isEmpty() ? this._wcsBbox.copy(t) : this._wcsBbox.union(t));
++    }), !t.isEmpty() && (this.parent && (qi.copy(this.parent.matrixWorld).invert(), t.applyMatrix4(qi)), this._wcsBbox.isEmpty() ? this._wcsBbox.copy(t) : this._wcsBbox.union(t));
+   }
+   /**
+    * Layout block-table-record id used to parent mesh-glyph InstancedMeshes.
+diff --git a/node_modules/@mlightcad/three-renderer/lib/object/AcTrGlyphEntity.js b/node_modules/@mlightcad/three-renderer/lib/object/AcTrGlyphEntity.js
+index d6f6738..9ddd73d 100644
+--- a/node_modules/@mlightcad/three-renderer/lib/object/AcTrGlyphEntity.js
++++ b/node_modules/@mlightcad/three-renderer/lib/object/AcTrGlyphEntity.js
+@@ -403,6 +403,10 @@ var AcTrGlyphEntity = /** @class */ (function (_super) {
+         var skipInstancing = this.shouldSkipMeshGlyphInstancing();
+         var canEnqueueMeshGlyphs = !skipInstancing && meshGlyphInstancing && !!batchObjectId;
+         if (canEnqueueMeshGlyphs) {
++            // Refresh only the parent itself: updateMatrixWorld(true) on it would
++            // walk its whole subtree (a block insert) once per text.
++            if (this.parent)
++                this.parent.updateWorldMatrix(false, false, true);
+             this.updateMatrixWorld(true);
+             rendered.updateMatrixWorld(true);
+             this.captureMeshGlyphSelectionBox(rendered);
+@@ -459,7 +463,6 @@ var AcTrGlyphEntity = /** @class */ (function (_super) {
+             return;
+         }
+         if (this.parent) {
+-            this.parent.updateMatrixWorld(true);
+             _toParentLocal.copy(this.parent.matrixWorld).invert();
+             worldBox.applyMatrix4(_toParentLocal);
+         }

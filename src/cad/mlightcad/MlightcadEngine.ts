@@ -17,6 +17,7 @@ import {
 } from '@mlightcad/cad-simple-viewer'
 import {
   AcDb2dPolyline,
+  AcDb3dSolid,
   AcDb3PointAngularDimension,
   AcDbAlignedDimension,
   AcDbArc,
@@ -35,6 +36,7 @@ import {
   AcDbOsnapMode,
   acdbOsnapModesToMask,
   AcDbPolyline,
+  AcDbRegion,
   AcDbViewport,
   AcGeBox2d,
   AcGePoint3d,
@@ -69,16 +71,17 @@ import type {
   SheetViewport,
   SnapMode,
   SnapResult,
+  SolidStats,
   XrefAttachResult,
   XrefFileSource
 } from '../engine'
 import { pdfPlacement } from './pdfLayout'
-import { registerDwgParser } from './parsers'
+import { dropPrefetched, prefetchParse, registerDwgParser, setParsedListener, type ParsedXref } from './parsers'
 import { cacheInfo, clearParsed } from './parseCache'
 import { drawingDigest, paperViewport } from './digest'
 import type { DrawingDigest } from '../../core/revisions'
 import { chooseSnap, intersectionsNear, type SnapGeom, type SnapKind, type SnapPoint, snapPointsFrom, snapPointsOf } from '../../core/snap'
-import { bindXref, bindXrefInto, listXrefs, readSecondaryDatabase } from './xref'
+import { bindXref, bindXrefInto, clearXrefDatabases, hasXrefDatabase, listXrefs, readSecondaryDatabase, readXrefDatabase } from './xref'
 import { fontKey, spelledFontMapping } from '../fontNames'
 
 export interface MlightcadOptions {
@@ -113,6 +116,8 @@ const MAX_OUTLINES = 5000
 const MAX_PICK_CHILDREN = 40
 /** How often the engine checks whether a just opened drawing is ready to be framed (`AcEdConditionWaiter`). */
 const OPEN_FIT_POLL_MS = 300
+/** Longest wait for the view before binding an xref anyway: a stuck drawing pass must not block the queue. */
+const XREF_WAIT_MS = 10 * 60000
 /** Parts of one object drawn as its highlight (a block with thousands of lines is cut). */
 const MAX_OBJECT_PARTS = 2000
 /** Options offered by Tab under one cursor position. */
@@ -220,6 +225,8 @@ export class MlightcadEngine implements CadEngine {
         isShowEntityInfo: false,
         isShowStats: false,
         isShowLanguageSelector: false,
+        // the view cube (orbiting 3D views, since 1.8.4) would cover our view toolbar; drawings are shown flat
+        isShowViewCubeCompass: false,
         hideTouchPointTutorial: true
       } as never,
       { persist: false }
@@ -360,12 +367,37 @@ export class MlightcadEngine implements CadEngine {
     this.listeners.get(ev)?.forEach(cb => cb(arg))
   }
 
-  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void): Promise<OpenedDrawing> {
+  /** Counts opens asked for and `interruptWaits` calls: binding that waits for the view gives way to them. */
+  private interrupts = 0
+
+  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource): Promise<OpenedDrawing> {
     this.cancelInput()
-    return this.exclusive(() => this.openNow(fileName, data, onProgress))
+    this.interrupts++
+    return this.exclusive(() => this.openNow(fileName, data, onProgress, xrefs))
   }
 
-  private async openNow(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void): Promise<OpenedDrawing> {
+  interruptWaits(): void {
+    this.interrupts++
+  }
+
+  /**
+   * Parse the files of these external references in parser workers while the drawing that names them is
+   * converted on the main thread: attaching them later takes the parsed result. Files already read in this
+   * session and unloaded references are skipped. Fire and forget.
+   */
+  private readAhead(found: ParsedXref[], source: XrefFileSource): void {
+    for (const x of found) {
+      if (x.unloaded) continue
+      void (async () => {
+        const file = await source(x.name, x.path).catch(() => undefined)
+        if (!file || (await hasXrefDatabase(file.fileName, file.data))) return
+        await prefetchParse(file.fileName, file.data)
+      })()
+    }
+  }
+
+  private async openNow(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource): Promise<OpenedDrawing> {
+    dropPrefetched()
     this.missedSeen.clear() // fonts of the previous drawing
     this.turns.clear() // a new drawing is shown unrotated
     this.pendingNested.clear() // nested references waiting for a file belong to the previous drawing
@@ -382,10 +414,13 @@ export class MlightcadEngine implements CadEngine {
     const onEvent = (e: AcDbProgressdEventArgs) => onProgress?.(progressOf(e))
     if (onProgress) eventBus.on('open-file-progress', onEvent)
     // The engine may transfer the buffer to a worker: give it a copy, keep ours intact.
+    // the references named by the drawing are parsed ahead as soon as its own parse is done
+    if (xrefs) setParsedListener(found => this.readAhead(found, xrefs))
     let ok: boolean
     try {
       ok = await this.mgr.openDocument(fileName, data.slice(0), { mode: AcEdOpenMode.Review, progressiveRendering: !!this.opts.progressive })
     } finally {
+      setParsedListener(undefined)
       if (onProgress) eventBus.off('open-file-progress', onEvent)
     }
     if (!ok) throw new Error(`mlightcad: cannot open ${fileName}`)
@@ -393,10 +428,10 @@ export class MlightcadEngine implements CadEngine {
     void this.trackOpenFit()
     this.emit('contentChanged')
     const layouts = this.layouts()
-    const missingXrefs = listXrefs(this.db)
-      .filter(x => !x.resolved)
-      .map(x => ({ name: x.blockName, path: x.pathName }))
-    return { insUnits: this.db.insunits ?? 0, layouts, activeLayoutId: this.activeLayoutId(), missingXrefs }
+    const listed = listXrefs(this.db)
+    const missingXrefs = listed.filter(x => !x.resolved && !x.unloaded).map(x => ({ name: x.blockName, path: x.pathName }))
+    const unloadedXrefs = listed.filter(x => x.unloaded).map(x => x.blockName)
+    return { insUnits: this.db.insunits ?? 0, layouts, activeLayoutId: this.activeLayoutId(), missingXrefs, unloadedXrefs }
   }
 
   /**
@@ -423,7 +458,16 @@ export class MlightcadEngine implements CadEngine {
 
   // ------------------------------------------------------------------ xrefs
   attachXref(name: string, fileName: string, data: ArrayBuffer, nested?: XrefFileSource): Promise<XrefAttachResult> {
-    return this.exclusive(() => this.attachXrefNow(name, fileName, data, nested))
+    const asked = this.interrupts
+    return this.exclusive(async () => {
+      // references inside this file are parsed ahead while it is converted
+      if (nested) setParsedListener(found => this.readAhead(found, nested))
+      try {
+        return await this.attachXrefNow(name, fileName, data, asked, nested)
+      } finally {
+        setParsedListener(undefined)
+      }
+    })
   }
 
   /**
@@ -432,14 +476,15 @@ export class MlightcadEngine implements CadEngine {
    */
   private pendingNested = new Map<string, { hostBlock: string; outer: string; path: string }[]>()
 
-  private async attachXrefNow(name: string, fileName: string, data: ArrayBuffer, nested?: XrefFileSource): Promise<XrefAttachResult> {
+  private async attachXrefNow(name: string, fileName: string, data: ArrayBuffer, asked: number, nested?: XrefFileSource): Promise<XrefAttachResult> {
     const target = this.db.tables.blockTable.getAt(name)
     const waiting = this.pendingNested.get(name.toLowerCase())
     // a nested reference whose file has come: bound into the blocks that wait for it
     if (!target && waiting?.length) {
-      const src = await readSecondaryDatabase(fileName, data)
+      const src = await readXrefDatabase(fileName, data)
       const outer = waiting[0].outer
       const sources = await this.readNested(src, nested, [name.toLowerCase()], 1, `${name}|`, outer)
+      if (!(await this.untilDrawn(XREF_WAIT_MS, asked))) return { entities: 0, failed: 0 }
       let entities = 0
       let failed = 0
       for (const w of waiting) {
@@ -456,12 +501,44 @@ export class MlightcadEngine implements CadEngine {
     }
     // loaded already (two requests for the same xref): binding again would double its contents
     if (target && [...target.newIterator()].length) return { entities: 0, failed: 0 }
-    const src = await readSecondaryDatabase(fileName, data)
+    const src = await readXrefDatabase(fileName, data)
     const sources = await this.readNested(src, nested, [name.toLowerCase()], 1, `${name}|`, name)
+    if (!(await this.untilDrawn(XREF_WAIT_MS, asked))) return { entities: 0, failed: 0 }
     const res = bindXref(this.db, name, src, sources.get)
     this.noteMissingNested(sources.missing)
     this.afterXref([name])
     return { entities: res.entities, failed: res.failed, nestedLoaded: sources.loaded, nestedMissing: sources.missing.map(m => ({ name: m.name, path: m.path })), nestedTooDeep: sources.tooDeep }
+  }
+
+  /**
+   * Redraw the whole drawing (new fonts) once the view is idle, and one task later. On its first idle after an
+   * open the engine re-converts a sheet that came out empty; on a scene cleared by a redraw that runs before the
+   * layers exist again, and the entities are lost.
+   */
+  private async regenWhenIdle(): Promise<void> {
+    const db = this.db
+    if (!(await this.untilDrawn())) return
+    await new Promise(r => setTimeout(r, 0))
+    if (this._isOpen && this.db === db) this.mgr.regen()
+  }
+
+  /**
+   * Until the view has drawn the drawing (an open resolves before its deferred geometry is done): binding an
+   * xref meanwhile loses objects ("layer … doesn't exist"). False when the drawing was closed or replaced, or,
+   * given the `interrupts` count of the caller's start, when an open or `interruptWaits` came since (the open
+   * waits in the queue behind the caller); true once drawn or after `limitMs`.
+   */
+  private async untilDrawn(limitMs = Infinity, asked?: number): Promise<boolean> {
+    const db = this._isOpen ? this.db : undefined
+    if (!db) return false
+    const same = () => this._isOpen && this.db === db && (asked === undefined || this.interrupts === asked)
+    if (!same()) return false
+    const end = Date.now() + limitMs
+    while (!(await this.view.waitUntilIdle(1000).catch(() => true))) {
+      if (!same()) return false
+      if (Date.now() >= end) return true
+    }
+    return same()
   }
 
   /** Caches and graphics after blocks got contents. */
@@ -504,6 +581,7 @@ export class MlightcadEngine implements CadEngine {
     // `pre` — the prefix the blocks of `db` get in the open drawing (where a missing one's empty block is)
     const visit = async (db: AcDbDatabase, path: string[], d: number, pre: string) => {
       for (const x of listXrefs(db)) {
+        if (x.unloaded) continue // unloaded in the drawing that refers to it: shown as nothing (`bindXrefInto`)
         const key = x.blockName.toLowerCase()
         if (path.includes(key)) continue
         if (dbs.has(key)) continue
@@ -517,7 +595,7 @@ export class MlightcadEngine implements CadEngine {
           continue
         }
         try {
-          const ndb = await readSecondaryDatabase(file.fileName, file.data)
+          const ndb = await readXrefDatabase(file.fileName, file.data)
           dbs.set(key, ndb)
           loaded.push(x.blockName)
           await visit(ndb, [...path, key], d + 1, `${x.blockName}|`)
@@ -530,17 +608,75 @@ export class MlightcadEngine implements CadEngine {
     return { get: n => dbs.get(n.toLowerCase()), loaded, missing, tooDeep }
   }
 
-  /** INSERTs were converted while their block was empty: rebuild their graphics. */
+  /**
+   * INSERTs were converted while their block was empty: rebuild their graphics. Only on loaded sheets: an
+   * insert drawn on a sheet not visited yet makes the view take it as loaded and skip the rest of it.
+   */
   private redrawInsertsOf(blockName: string): void {
     const view = this.view
     const inserts: AcDbEntity[] = []
     for (const l of this.layouts()) {
+      if (!this.isSheetLoaded(l.id)) continue
       const btr = this.db.tables.blockTable.getIdAt(l.id)
       if (!btr) continue
       for (const e of btr.newIterator()) if (e instanceof AcDbBlockReference && e.blockName === blockName) inserts.push(e)
     }
-    if (inserts.length) view.updateEntity(inserts)
+    if (inserts.length) {
+      view.updateEntity(inserts)
+      void this.redrawMissing(inserts)
+    }
     this.emit('viewChanged')
+  }
+
+  /**
+   * The view drops the redraw of an insert it is converting for another pass at that moment (a viewport, an
+   * open still drawing). Once it is idle, inserts not in the scene are drawn again.
+   */
+  private async redrawMissing(inserts: AcDbEntity[]): Promise<void> {
+    const db = this.db
+    for (let round = 0; round < 2; round++) {
+      if (!(await this.untilDrawn()) || this.db !== db) return
+      const missing = inserts.filter(e => e.objectId && this.isSheetLoaded(e.ownerId) && !this.view.hasEntity(e.objectId) && db.tables.blockTable.getEntityById(e.objectId))
+      if (!missing.length) return
+      this.view.updateEntity(missing)
+      this.emit('viewChanged')
+    }
+  }
+
+  /** Whether the view has loaded the objects of this sheet (it loads a sheet on its first visit). */
+  private isSheetLoaded(btrId: string): boolean {
+    const layouts = (this.view as unknown as { _scene?: { layouts?: Map<string, { isLoaded?: boolean }> } })._scene?.layouts
+    return layouts ? layouts.get(btrId)?.isLoaded === true : true
+  }
+
+  solidStats(): SolidStats {
+    const st: SolidStats = { total: 0, approximate: 0, missing: 0 }
+    if (!this._isOpen) return st
+    const blocks = this.db.tables.blockTable
+    // blocks reachable from the sheets
+    const queue = this.layouts().map(l => blocks.getIdAt(l.id)).filter(b => !!b)
+    const seen = new Set(queue.map(b => b.objectId))
+    for (let i = 0; i < queue.length; i++) {
+      for (const e of queue[i].newIterator()) {
+        if (e instanceof AcDbBlockReference) {
+          const btr = blocks.getAt(e.blockName)
+          if (btr && !seen.has(btr.objectId)) {
+            seen.add(btr.objectId)
+            queue.push(btr)
+          }
+        } else if (e instanceof AcDb3dSolid || e instanceof AcDbRegion) {
+          st.total++
+          // drawn as its edges, else as its bounding box (the mesh is not drawn in 2D); the fields are not public
+          const g = e as unknown as { hasRenderableGeometry?: boolean; _wireframe?: ArrayLike<number> }
+          if (g.hasRenderableGeometry === false) st.missing++
+          else if ((g._wireframe?.length ?? 0) < 6) st.approximate++
+        } else if (ACIS_TYPES.has(unknownTypeOf(e))) {
+          st.total++
+          st.missing++
+        }
+      }
+    }
+    return st
   }
 
   digest(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void): Promise<DrawingDigest> {
@@ -554,6 +690,7 @@ export class MlightcadEngine implements CadEngine {
     return cacheInfo()
   }
   clearCache(): Promise<void> {
+    clearXrefDatabases()
     return clearParsed()
   }
 
@@ -626,7 +763,7 @@ export class MlightcadEngine implements CadEngine {
       .map(f => f.name)
     if (wanted.length) await this.mgr.loadFonts(wanted).catch(() => undefined)
     if (!wanted.length && !mappingChanged) return 0
-    if (this._isOpen) this.mgr.regen()
+    await this.regenWhenIdle()
     this.emit('fontsChanged')
     return wanted.length
   }
@@ -654,7 +791,7 @@ export class MlightcadEngine implements CadEngine {
         out.push({ file: f.name, ok: false })
       }
     }
-    if (this._isOpen) this.mgr.regen()
+    await this.regenWhenIdle()
     this.emit('fontsChanged')
     return out
   }
@@ -692,9 +829,9 @@ export class MlightcadEngine implements CadEngine {
     this.view.renderer.setFontMapping(map)
     // the replacement fonts must be loaded before the texts are redrawn with them
     const targets = [...new Set(Object.values(map))].filter(n => !AcApFontUtil.isFontLoaded(n))
-    return (targets.length ? this.mgr.loadFonts(targets).catch(() => undefined) : Promise.resolve()).then(() => {
+    return (targets.length ? this.mgr.loadFonts(targets).catch(() => undefined) : Promise.resolve()).then(async () => {
       if (redraw) {
-        if (this._isOpen) this.mgr.regen()
+        await this.regenWhenIdle()
         this.emit('fontsChanged')
       }
       return true
@@ -1807,6 +1944,15 @@ function inBox(p: Pt, b: Box): boolean {
  * its whole definition, so they are cached: the viewer does not edit drawings.
  */
 let extentsCache = new WeakMap<AcDbEntity, { min: Pt; max: Pt } | null>()
+/** DXF type of an object kept as unknown (its tags only, not drawn); '' for any other. Not exported by mlightcad. */
+function unknownTypeOf(e: AcDbEntity): string {
+  const u = e as unknown as { dxfTypeName?: unknown; rawTags?: unknown }
+  return u.rawTags !== undefined && typeof u.dxfTypeName === 'string' ? u.dxfTypeName.toUpperCase() : ''
+}
+
+/** Object types holding ACIS modeler data. */
+const ACIS_TYPES = new Set(['3DSOLID', 'REGION', 'BODY', 'SURFACE', 'PLANESURFACE', 'EXTRUDEDSURFACE', 'LOFTEDSURFACE', 'REVOLVEDSURFACE', 'SWEPTSURFACE'])
+
 /** Block contents changed (an xref was loaded): extents of inserts must be recomputed. */
 function resetExtentsCache(): void {
   extentsCache = new WeakMap()

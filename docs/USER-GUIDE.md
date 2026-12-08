@@ -126,14 +126,18 @@ This works in all browsers. A project package (`.quantlibre`) avoids the step al
 
 A drawing may reference other drawings (xrefs).
 
-- When a drawing is opened, QuantLibre looks for the unloaded external references and searches for their files by name (the reference name is the file name without extension) among the files kept in the browser.
+- When a drawing is opened, QuantLibre looks for the unloaded external references and searches for their files among the files kept in the browser: by the reference name (usually the file name without extension), or else by the file name in the path the drawing saved for it.
 - Found references are loaded into the drawing: their geometry is copied into the host drawing, and their layers, blocks and text styles get names of the form `xref|name`, so their texts keep the xref's own fonts. They are therefore visible on sheets and in the model, and measuring by object, snap and "All such blocks" work on them too.
 - If files are missing, a banner lists them with **Add files…** and **Choose folder…** (sub-folders up to three levels are searched). Added files are stored in the project, tagged "xref", in an "xref" sub-folder of the drawing's folder, and are loaded automatically next time.
+- A reference **unloaded** in the drawing (Unload in AutoCAD) is not loaded and not asked for, as AutoCAD does not show it either: the status bar names it after opening ("Unloaded in this drawing, not shown: …").
+- The files of a drawing's references are read while the drawing itself opens, and a reference file read once stays ready for the session: the other sheets of a set that use it open faster.
 - **Nested external references** (an xref inside an xref, up to eight levels) are loaded with their outer reference when their files are in the project; their layers and blocks are named after the nested reference (`B|walls`), as in AutoCAD. A nested reference whose file is missing is listed in the same banner; one nested deeper than eight levels is not loaded, and the status bar names it; when you add its file, it appears inside the outer reference without reopening the drawing.
 
 ### Opening a drawing
 
 Click a drawing in the tree. A progress panel shows the stages (reading the file, parsing, building objects, drawing, external references "k of n") and elapsed time. Clicking the same drawing again while it opens does not start a second opening. The last drawing and sheet you worked on reopen when you start the application. Each sheet opens with the view it had when you last looked at it (kept in this browser, per project); a sheet never shown before is fitted to the drawing. Parsed drawings are cached to open faster next time; **Clear drawing cache** on the Drawings tab frees that space (drawings and projects are not affected).
+
+**3D solids and regions.** Solids (ACIS bodies: 3D solids, regions, surfaces) are drawn by their edges when the drawing stores them, otherwise only as their bounding boxes, and a few cannot be drawn at all. When a drawing has such objects that are not drawn as they are, a message in the notification bell (top right of the drawing) says how many; do not measure or snap on them, check against the source drawing.
 
 ---
 

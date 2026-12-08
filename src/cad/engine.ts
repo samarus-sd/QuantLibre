@@ -1,5 +1,5 @@
 // CAD engine boundary. The application talks to drawings ONLY through this interface,
-// so the engine (parser + renderer) can be replaced: mlightcad today, ODA DrawingWeb or another
+// so the engine (parser + renderer) can be replaced: mlightcad today, another
 // WebAssembly engine tomorrow, a closed-source component next to the open-source app, etc.
 import type { Box, BulgeVertex } from '../core/geometry'
 import type { Pt } from '../core/model'
@@ -122,6 +122,8 @@ export interface OpenedDrawing {
   activeLayoutId: string
   /** External references whose geometry is not loaded (the referenced file must be provided). */
   missingXrefs: XrefRef[]
+  /** External references the drawing has unloaded (AutoCAD: Unload): shown as nothing, no file wanted. */
+  unloadedXrefs?: string[]
 }
 
 export interface XrefRef {
@@ -226,8 +228,12 @@ export interface CadEngineInfo {
 export interface CadEngine {
   readonly info: CadEngineInfo
   init(container: HTMLElement): Promise<void>
-  /** Open a drawing; `onProgress` receives the stages and the share done while it opens. */
-  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void): Promise<OpenedDrawing>
+  /**
+   * Open a drawing; `onProgress` receives the stages and the share done while it opens. `xrefs` finds the files
+   * of its external references: the engine may start reading them while the drawing itself is still opening
+   * (they are attached by `attachXref` all the same).
+   */
+  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource): Promise<OpenedDrawing>
   readonly isOpen: boolean
 
   layouts(): CadLayout[]
@@ -306,6 +312,12 @@ export interface CadEngine {
    */
   attachXref(name: string, fileName: string, data: ArrayBuffer, nested?: XrefFileSource): Promise<XrefAttachResult>
 
+  /**
+   * Another drawing is about to be opened: a binding started before this call stops waiting for the view and
+   * binds nothing (its `attachXref` resolves with no entities). Opens do this by themselves once called.
+   */
+  interruptWaits(): void
+
   /** Layers of the open drawing. */
   layers(): CadLayer[]
   setLayerVisible(name: string, visible: boolean): void
@@ -356,6 +368,12 @@ export interface CadEngine {
   setFontReplacements?(map: Record<string, string>): void
 
   /**
+   * 3D solids and regions (ACIS bodies) of the open drawing, its loaded xrefs included: how many, how many are
+   * drawn only as their bounding box, and how many are not drawn at all.
+   */
+  solidStats?(): SolidStats
+
+  /**
    * Digest of a drawing for comparing revisions: of the open drawing, or of `file` read aside
    * (a previous revision) without showing it.
    */
@@ -364,6 +382,15 @@ export interface CadEngine {
   /** Cache of parsed drawings (opening again skips the parse): size, and clearing it. */
   cacheInfo?(): Promise<{ count: number; bytes: number }>
   clearCache?(): Promise<void>
+}
+
+/** ACIS bodies of the open drawing (`CadEngine.solidStats`). */
+export interface SolidStats {
+  total: number
+  /** Drawn as their bounding box: no edges could be read from the ACIS data. */
+  approximate: number
+  /** Not drawn at all. */
+  missing: number
 }
 
 /** A message for the engine's notification centre. Texts are already in the interface language. */

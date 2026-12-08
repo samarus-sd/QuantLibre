@@ -6,6 +6,7 @@ import { OpenQueue, type OpenRequest } from '../src/app/openQueue'
 function setup() {
   const started: string[] = []
   const joined: string[] = []
+  let superseding = 0
   const finish = new Map<string, () => void>()
   const q = new OpenQueue<string>(
     r =>
@@ -14,14 +15,15 @@ function setup() {
         started.push(name)
         finish.set(name, resolve)
       }),
-    r => joined.push(`${r.id}:${r.layoutId ?? ''}`)
+    r => joined.push(`${r.id}:${r.layoutId ?? ''}`),
+    () => superseding++
   )
   const open = (id: string, extra: Partial<OpenRequest<string>> = {}) => q.request({ id, interactive: true, ...extra })
   const end = async (name: string) => {
     finish.get(name)!()
     await new Promise(r => setTimeout(r, 0))
   }
-  return { q, open, end, started, joined }
+  return { q, open, end, started, joined, superseding: () => superseding }
 }
 
 describe('opening drawings one at a time', () => {
@@ -49,6 +51,21 @@ describe('opening drawings one at a time', () => {
     expect(q.busy).toBe(false)
   })
 
+  it('superseded while another drawing waits for the open in progress (not when the same one is asked again)', async () => {
+    const { q, open, end, superseding } = setup()
+    open('A')
+    open('A', { layoutId: 'L2' })
+    expect(q.superseded).toBe(false)
+    expect(superseding()).toBe(0)
+    open('B')
+    expect(q.superseded).toBe(true)
+    expect(superseding()).toBe(1) // told at once: the open of A may be waiting for something
+    await end('A')
+    expect(q.superseded).toBe(false)
+    await end('B')
+    expect(superseding()).toBe(1)
+  })
+
   it('an older revision of the same drawing is not joined with the regular open', async () => {
     const { open, end, started } = setup()
     open('A')
@@ -64,10 +81,13 @@ describe('opening drawings one at a time', () => {
     open('A')
     const b = open('B')
     const settled = q.settle()
+    expect(q.superseded).toBe(true) // until the open in progress is over
     await b
     await end('A')
     await settled
     expect(started).toEqual(['A'])
     expect(q.busy).toBe(false)
+    expect(q.superseded).toBe(false)
+    await q.settle() // nothing in progress: nothing to tell
   })
 })

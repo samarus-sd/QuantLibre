@@ -1526,7 +1526,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     // a request for the drawing being opened: only its sheet, once it is open
     r => {
       if (r.layoutId && session.state.drawingId === r.id && engine.activeLayoutId() !== r.layoutId) engine.setActiveLayout(r.layoutId)
-    }
+    },
+    // the open in progress may be binding references: it stops at once instead of after them
+    () => engine.interruptWaits()
   )
 
   /**
@@ -1569,7 +1571,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     progress.open(t('status.opening', { name: drawingTitle(d) }))
     const t0 = performance.now()
     try {
-      const res = await engine.open(override?.name ?? d.name, src.data, p => progress.update(p))
+      const res = await engine.open(override?.name ?? d.name, src.data, p => progress.update(p), xrefSource)
       // the project was switched or the drawing deleted while it was opening: it is not shown
       if (store.project.id !== projectId || !store.drawing(id)) return
       fitted.clear()
@@ -1590,6 +1592,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       repostNotices()
       if (!isKnownInsUnits(res.insUnits)) status(t('status.unknownUnits', { code: res.insUnits }), 'warn')
       missingXrefs = []
+      if (res.unloadedXrefs?.length) status(t('xref.unloaded', { names: res.unloadedXrefs.join(', ') }))
       await resolveXrefs(res.missingXrefs)
       void prepareFonts()
       setNav(navMode)
@@ -1726,26 +1729,38 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   let xrefBannerHidden = false
   const baseName = (p: string) => p.split(/[\\/]/).pop()!.replace(/\.(dwg|dxf)$/i, '')
 
+  /**
+   * The file of a reference (also a nested one) among the drawings of the project. A drawing without its stored
+   * file is reported when `loud` (not while the engine reads ahead during an open).
+   */
+  async function xrefFileOf(name: string, path: string, loud = false) {
+    const d = store.drawingByBaseName(name) ?? (path ? store.drawingByBaseName(baseName(path)) : undefined)
+    const file = d?.fileId ? await local.getFile(d.fileId) : undefined
+    if (d && !file && loud) status(t('status.fileMissing', { name: drawingTitle(d) }), 'error', undefined, 'drawing')
+    return d && file ? { d, data: file.data } : undefined
+  }
+  const xrefSourceOf =
+    (loud: boolean): XrefFileSource =>
+    async (name, path) => {
+      const f = await xrefFileOf(name, path, loud)
+      return f ? { fileName: f.d.name, data: f.data } : undefined
+    }
+  const xrefSource = xrefSourceOf(false)
+
   /** Load the files of external references from the project; remember the ones still missing. */
   async function resolveXrefs(list: XrefRef[]) {
     const missing: XrefRef[] = []
     let loaded = 0
     let k = 0
-    /** The file of a reference (also one inside another reference) among the drawings of the project. */
-    const fileOf = async (name: string, path: string) => {
-      const d = store.drawingByBaseName(name) ?? (path ? store.drawingByBaseName(baseName(path)) : undefined)
-      const src = d ? await readDrawingData(d, false) : undefined
-      return d && src ? { d, data: src.data } : undefined
-    }
-    const nested: XrefFileSource = async (name, path) => {
-      const f = await fileOf(name, path)
-      return f ? { fileName: f.d.name, data: f.data } : undefined
-    }
+    const nested = xrefSourceOf(true)
     let nestedLoaded = 0
     const tooDeep: string[] = []
     for (const x of list) {
+      // another drawing was asked for: the rest is not bound
+      if (opens.superseded) return
       k++
-      const f = await fileOf(x.name, x.path)
+      const f = await xrefFileOf(x.name, x.path, true)
+      if (opens.superseded) return
       if (!f) {
         missing.push(x)
         continue
@@ -1765,11 +1780,24 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       }
     }
     setBusy(undefined)
+    if (opens.superseded) return
     missingXrefs = missing
     xrefBannerHidden = false
     renderXrefBanner()
+    noteSolids()
     const deep = tooDeep.length ? t('xref.nestedTooDeep', { n: tooDeep.length, names: tooDeep.slice(0, 5).join(', ') + (tooDeep.length > 5 ? ', …' : '') }) : ''
     if (loaded) status(t('xref.loaded', { n: loaded }) + (nestedLoaded ? t('xref.nestedLoaded', { n: nestedLoaded }) : '') + deep, deep ? 'warn' : 'info')
+  }
+
+  /**
+   * 3D solids and regions (ACIS bodies) that the engine draws only as a box, or not at all: said in the
+   * notification centre, since snapping and measuring on them would give wrong values.
+   */
+  function noteSolids() {
+    const st = engine.isOpen ? engine.solidStats?.() : undefined
+    if (!st || (!st.approximate && !st.missing)) return engine.dismissNotification?.('solids')
+    const parts = [st.approximate ? t('solids.approximate', { n: st.approximate }) : '', st.missing ? t('solids.missing', { n: st.missing }) : ''].filter(Boolean)
+    engine.notify?.({ key: 'solids', kind: 'warning', title: t('solids.noticeTitle', { n: st.approximate + st.missing }), message: t('solids.noticeText', { list: parts.join('; '), total: st.total }) })
   }
 
   /**

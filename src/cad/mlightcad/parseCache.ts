@@ -45,9 +45,29 @@ const done = (tx: IDBTransaction) =>
     tx.onabort = () => reject(tx.error)
   })
 
+const hashes = new WeakMap<ArrayBuffer, Promise<string>>()
+
+/** SHA-256 of a file's content, hex; computed once per buffer. */
+export function contentHash(data: ArrayBuffer): Promise<string> {
+  let h = hashes.get(data)
+  if (!h) {
+    h = crypto.subtle.digest('SHA-256', data).then(d => [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join(''))
+    h.catch(() => hashes.delete(data))
+    hashes.set(data, h)
+  }
+  return h
+}
+
+/** A copy of a buffer whose hash is known (or being computed) gets the same one. */
+export function copyWithHash(data: ArrayBuffer): ArrayBuffer {
+  const copy = data.slice(0)
+  const h = hashes.get(data)
+  if (h) hashes.set(copy, h)
+  return copy
+}
+
 export async function cacheKey(data: ArrayBuffer, version: string): Promise<string> {
-  const h = await crypto.subtle.digest('SHA-256', data)
-  return `${version}:${[...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('')}`
+  return `${version}:${await contentHash(data)}`
 }
 
 export async function getParsed<T>(key: string): Promise<T | undefined> {
@@ -74,10 +94,28 @@ export async function getParsed<T>(key: string): Promise<T | undefined> {
   }
 }
 
-/** Store a parse result (cloned now, so later changes to it do not matter); drop the oldest beyond the limit. */
-export async function putParsed(key: string, value: unknown, bytes: number): Promise<void> {
+/** Whether the cache holds a parse result for this key (without reading the result itself). */
+export async function hasParsed(key: string): Promise<boolean> {
   const db = await open()
-  if (!db) return
+  if (!db) return false
+  try {
+    return await new Promise<boolean>(resolve => {
+      const r = db.transaction('entries').objectStore('entries').getKey(key)
+      r.onsuccess = () => resolve(r.result !== undefined)
+      r.onerror = () => resolve(false)
+    })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Store a parse result (cloned now, so later changes to it do not matter); drop the oldest beyond the limit,
+ * except the ones `keep` names (read ahead and not used yet). False when it could not be stored.
+ */
+export async function putParsed(key: string, value: unknown, bytes: number, keep?: (key: string) => boolean): Promise<boolean> {
+  const db = await open()
+  if (!db) return false
   try {
     const tx = db.transaction(['parsed', 'entries'], 'readwrite')
     tx.objectStore('parsed').put(value, key)
@@ -92,7 +130,7 @@ export async function putParsed(key: string, value: unknown, bytes: number): Pro
     let total = bytes
     let kept = 1
     const old = all
-      .filter(e => e.key !== key)
+      .filter(e => e.key !== key && !keep?.(e.key))
       .sort((a, b) => b.usedAt - a.usedAt)
       .filter(e => {
         if (kept < MAX_ENTRIES && total + e.bytes <= MAX_BYTES) {
@@ -107,8 +145,9 @@ export async function putParsed(key: string, value: unknown, bytes: number): Pro
       entries.delete(e.key)
     }
     await done(tx)
+    return true
   } catch {
-    /* quota or a closed database: the cache is optional */
+    return false // quota or a closed database: the cache is optional
   }
 }
 

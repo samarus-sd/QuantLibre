@@ -17,12 +17,28 @@ import {
   acdbHostApplicationServices
 } from '@mlightcad/data-model'
 
+import { contentHash, copyWithHash } from './parseCache'
+
 export interface XrefInfo {
   /** Block name of the xref in the host drawing (usually the file name without extension). */
   blockName: string
   /** Path saved in the host drawing, if any. */
   pathName: string
   resolved: boolean
+  /** Unloaded in the drawing (AutoCAD: Unload): shown as nothing, its file is not wanted. */
+  unloaded: boolean
+}
+
+/**
+ * Xref blocks that the drawing has unloaded. The parser reads the state (see `parsers.ts`), but the block record
+ * of mlightcad has no property for it yet; a property of that name is taken as soon as it has one.
+ */
+const unloadedXrefs = new WeakSet<AcDbBlockTableRecord>()
+export function markUnloadedXref(btr: AcDbBlockTableRecord): void {
+  unloadedXrefs.add(btr)
+}
+export function isUnloadedXref(btr: AcDbBlockTableRecord): boolean {
+  return unloadedXrefs.has(btr) || (btr as unknown as { isUnloaded?: boolean }).isUnloaded === true
 }
 
 /** Xref block definitions of a database. */
@@ -30,9 +46,69 @@ export function listXrefs(db: AcDbDatabase): XrefInfo[] {
   const out: XrefInfo[] = []
   for (const r of db.tables.blockTable.newIterator()) {
     if (!r.isXref) continue
-    out.push({ blockName: r.name, pathName: r.pathName ?? '', resolved: !r.isUnresolvedXref })
+    out.push({ blockName: r.name, pathName: r.pathName ?? '', resolved: !r.isUnresolvedXref, unloaded: isUnloadedXref(r) })
   }
   return out
+}
+
+/**
+ * Databases of xref files read in this session, by file content. Sheets of one set refer to the same xrefs
+ * (border, base plan): opening the next sheet binds them from memory instead of reading each file again.
+ * Binding only copies from these databases, they are never changed or shown. Least recently used ones are
+ * dropped beyond a total file size (the database takes several times the file).
+ */
+const XREF_CACHE_BYTES = 32 * 1048576
+const XREF_CACHE_ENTRIES = 12
+const xrefCache = new Map<string, { db: Promise<AcDbDatabase>; bytes: number }>()
+
+async function contentKey(fileName: string, data: ArrayBuffer): Promise<string> {
+  return `${fileName.toLowerCase().endsWith('.dxf') ? 'dxf' : 'dwg'}:${await contentHash(data)}`
+}
+
+/** `readSecondaryDatabase` through the session cache: the same file content is read once. */
+export async function readXrefDatabase(fileName: string, data: ArrayBuffer): Promise<AcDbDatabase> {
+  let key: string | undefined
+  try {
+    key = await contentKey(fileName, data)
+  } catch {
+    return readSecondaryDatabase(fileName, data) // no WebCrypto: no cache
+  }
+  const hit = xrefCache.get(key)
+  if (hit) {
+    // most recently used last
+    xrefCache.delete(key)
+    xrefCache.set(key, hit)
+    return hit.db
+  }
+  const entry = { db: readSecondaryDatabase(fileName, data), bytes: data.byteLength }
+  xrefCache.set(key, entry)
+  try {
+    await entry.db
+  } catch (e) {
+    xrefCache.delete(key) // a failed read is not kept
+    throw e
+  }
+  let total = 0
+  for (const v of xrefCache.values()) total += v.bytes
+  for (const [k, v] of xrefCache) {
+    if (k === key || (total <= XREF_CACHE_BYTES && xrefCache.size <= XREF_CACHE_ENTRIES)) break
+    xrefCache.delete(k)
+    total -= v.bytes
+  }
+  return entry.db
+}
+
+/** Whether a file is in the session cache (its database is ready or being read). */
+export async function hasXrefDatabase(fileName: string, data: ArrayBuffer): Promise<boolean> {
+  try {
+    return xrefCache.has(await contentKey(fileName, data))
+  } catch {
+    return false
+  }
+}
+
+export function clearXrefDatabases(): void {
+  xrefCache.clear()
 }
 
 /** Read a DWG/DXF into a standalone database (not shown, not a document). */
@@ -44,7 +120,7 @@ export async function readSecondaryDatabase(fileName: string, data: ArrayBuffer)
   services.workingDatabase = db
   try {
     const type = fileName.toLowerCase().endsWith('.dxf') ? AcDbFileType.DXF : AcDbFileType.DWG
-    await db.read(data.slice(0), { readOnly: true }, type)
+    await db.read(copyWithHash(data), { readOnly: true }, type)
   } finally {
     services._workingDatabase = previous
   }
@@ -167,8 +243,9 @@ export function bindXrefInto(host: AcDbDatabase, target: AcDbBlockTableRecord, p
     const srcBtr = src.tables.blockTable.getAt(name)
     if (!srcBtr) return undefined
     if (srcBtr.isXref) {
-      // a reference inside the reference: its own block in the host, bound from its file when there is one
-      if (depth >= 6) return undefined
+      // a reference inside the reference: its own block in the host, bound from its file when there is one;
+      // one that the referenced drawing has unloaded shows nothing there, and nothing here either
+      if (depth >= 6 || isUnloadedXref(srcBtr)) return undefined
       const hostName = prefix + name
       blockMap.set(name, hostName)
       if (!bt.has(hostName)) {
