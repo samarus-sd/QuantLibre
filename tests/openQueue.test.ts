@@ -15,7 +15,9 @@ function setup() {
         started.push(name)
         finish.set(name, resolve)
       }),
-    r => joined.push(`${r.id}:${r.layoutId ?? ''}`),
+    r => {
+      joined.push(`${r.id}:${r.layoutId ?? ''}`)
+    },
     () => superseding++
   )
   const open = (id: string, extra: Partial<OpenRequest<string>> = {}) => q.request({ id, interactive: true, ...extra })
@@ -89,5 +91,22 @@ describe('opening drawings one at a time', () => {
     expect(q.busy).toBe(false)
     expect(q.superseded).toBe(false)
     await q.settle() // nothing in progress: nothing to tell
+  })
+
+  it('a joined request resolves once its sheet is shown (a PDF page is converted first)', async () => {
+    let shown!: () => void
+    const q = new OpenQueue<string>(
+      () => Promise.resolve(),
+      () => new Promise<void>(resolve => (shown = resolve))
+    )
+    const first = q.request({ id: 'A', interactive: true })
+    let done = false
+    const second = q.request({ id: 'A', layoutId: 'page-2', interactive: true }).then(() => (done = true))
+    await first
+    await Promise.resolve()
+    expect(done).toBe(false)
+    shown()
+    await second
+    expect(done).toBe(true)
   })
 })

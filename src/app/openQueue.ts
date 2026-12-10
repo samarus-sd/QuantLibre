@@ -18,13 +18,14 @@ export class OpenQueue<O> {
 
   /**
    * @param run   opens a drawing (the queue awaits it; its errors are the caller's)
-   * @param joined called when a request joined the open of the same drawing, after that open finished
+   * @param joined called when a request joined the open of the same drawing, after that open finished (the
+   *   request resolves once what it returns does)
    * @param superseding called when the open in progress is superseded (a newer request waits, or `settle`):
    *   what it still waits for can give way
    */
   constructor(
     private readonly run: (r: OpenRequest<O>) => Promise<void>,
-    private readonly joined: (r: OpenRequest<O>) => void = () => undefined,
+    private readonly joined: (r: OpenRequest<O>) => void | Promise<void> = () => undefined,
     private readonly superseding: () => void = () => undefined
   ) {}
 

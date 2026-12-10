@@ -75,7 +75,10 @@ import type {
   XrefAttachResult,
   XrefFileSource
 } from '../engine'
+import { CadError } from '../engine'
 import { pdfPlacement } from './pdfLayout'
+import { addPicture, EMPTY_DXF, importPdfPage, type PdfAssets, readPdfPages } from './paged'
+import { drawingKind, pdfPageName, PICTURE_SHEET_NAME } from '../../core/fileKinds'
 import { dropPrefetched, prefetchParse, registerDwgParser, setParsedListener, type ParsedXref } from './parsers'
 import { cacheInfo, clearParsed } from './parseCache'
 import { drawingDigest, paperViewport } from './digest'
@@ -89,6 +92,8 @@ export interface MlightcadOptions {
   workersUrl: string
   /** Fonts / templates repository. Fonts are only downloaded; drawings are never uploaded. */
   assetsBaseUrl: string
+  /** Where PDF.js (worker, CMaps, standard fonts) is served for PDF import: a folder URL ending in `/`. */
+  pdfAssetsUrl?: string
   /** Build the drawing geometry in web workers instead of the main thread. */
   drawInWorkers?: boolean
   /** Convert entities in portions: the page stays responsive, the view can move while the rest is drawn. */
@@ -122,6 +127,21 @@ const XREF_WAIT_MS = 10 * 60000
 const MAX_OBJECT_PARTS = 2000
 /** Options offered by Tab under one cursor position. */
 const MAX_PICK_OPTIONS = 24
+
+/** A PDF or a picture open in place of a drawing (`MlightcadEngine.paged`). */
+interface Paged {
+  kind: 'pdf' | 'image'
+  name: string
+  data: ArrayBuffer
+  /** Labels the PDF gives its pages, one per page offered (undefined: none, or the page number itself). */
+  labels: (string | undefined)[]
+  /** Page shown or being prepared, 1-based. */
+  page: number
+  /** The last attempt to show `page` failed and nothing is shown: asking for it again tries again. */
+  failed?: boolean
+  /** Layers the user switched off: every page is a new document, they stay off on the next page. */
+  hiddenLayers: Set<string>
+}
 
 /** An object under the cursor, see collectCandidates(). */
 interface Candidate {
@@ -183,13 +203,15 @@ function progressOf(e: AcDbProgressdEventArgs): OpenProgress {
 export class MlightcadEngine implements CadEngine {
   readonly info: CadEngineInfo = {
     name: 'mlightcad cad-simple-viewer',
-    version: '1.8.2',
+    version: '1.8.4',
     licenses: [
       { component: '@mlightcad/cad-simple-viewer, three-renderer, data-model', license: 'MIT' },
       { component: '@mlightcad/libredwg-web, libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
+      { component: '@mlightcad/cad-pdf-plugin (PDF import)', license: 'MIT' },
+      { component: 'PDF.js (pdfjs-dist)', license: 'Apache-2.0' },
       { component: 'three.js', license: 'MIT' }
     ],
-    formats: ['dwg', 'dxf']
+    formats: ['dwg', 'dxf', 'pdf', 'png', 'jpg']
   }
 
   private mgr!: AcApDocManager
@@ -370,10 +392,79 @@ export class MlightcadEngine implements CadEngine {
   /** Counts opens asked for and `interruptWaits` calls: binding that waits for the view gives way to them. */
   private interrupts = 0
 
-  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource): Promise<OpenedDrawing> {
+  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource, layoutId?: string): Promise<OpenedDrawing> {
     this.cancelInput()
     this.interrupts++
-    return this.exclusive(() => this.openNow(fileName, data, onProgress, xrefs))
+    return this.exclusive(() => this.openNow(fileName, data, onProgress, xrefs, layoutId))
+  }
+
+  // ------------------------------------------------------------------ PDF files and pictures
+  private paged?: Paged
+
+  private pdfAssets(): PdfAssets {
+    if (!this.opts.pdfAssetsUrl) throw new Error('PDF import is not configured')
+    return { baseUrl: this.opts.pdfAssetsUrl }
+  }
+
+  private async openPagedNow(kind: 'pdf' | 'image', fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, layoutId?: string): Promise<OpenedDrawing> {
+    await this.closeAll()
+    onProgress?.({ stage: 'read' })
+    let labels: (string | undefined)[] = [undefined]
+    let pagesLeftOut = 0
+    if (kind === 'pdf') {
+      const info = await readPdfPages(data, this.pdfAssets())
+      if (!info.count) throw new CadError('pdfNoPages')
+      pagesLeftOut = info.total - info.count
+      labels = Array.from({ length: info.count }, (_, i) => {
+        const label = info.labels?.[i]?.trim().slice(0, 100) || undefined
+        return label === String(i + 1) ? undefined : label
+      })
+    }
+    const paged: Paged = { kind, name: fileName, data, labels, page: 1, hiddenLayers: new Set() }
+    const at = this.pagedLayouts(paged).findIndex(p => p.id === layoutId)
+    paged.page = at >= 0 ? at + 1 : 1
+    this.paged = paged
+    try {
+      await this.showPaged(paged, paged.page, onProgress)
+    } catch (e) {
+      // nothing is shown: the sheets of this file are not offered
+      if (this.paged === paged) this.paged = undefined
+      throw e instanceof CadError ? e : new CadError('pageFailed', { page: this.pagedLayouts(paged)[paged.page - 1].name }, { cause: e })
+    }
+    const layouts = this.pagedLayouts(paged)
+    return { insUnits: 4, layouts, activeLayoutId: layouts[paged.page - 1].id, missingXrefs: [], ...(pagesLeftOut > 0 ? { pagesLeftOut } : {}) }
+  }
+
+  /** The sheets of a PDF (its pages) or of a picture. */
+  private pagedLayouts(paged: Paged): CadLayout[] {
+    if (paged.kind === 'image') return [{ id: 'picture', name: PICTURE_SHEET_NAME, isModel: false }]
+    return paged.labels.map((label, i) => ({ id: `page-${i + 1}`, name: pdfPageName(i + 1, label), isModel: false }))
+  }
+
+  /** Put a page of a PDF (or the picture) into a new empty document and show it. */
+  private async showPaged(paged: Paged, page: number, onProgress?: (p: OpenProgress) => void): Promise<void> {
+    await this.closeAll()
+    // the empty document's own layout switches are not a change of sheet for the app
+    this.closing = true
+    try {
+      const blank = new TextEncoder().encode(EMPTY_DXF)
+      const ok = await this.mgr.openDocument('page.dxf', blank.buffer as ArrayBuffer, { mode: AcEdOpenMode.Review })
+      if (!ok) throw new Error(`mlightcad: cannot open ${paged.name}`)
+      onProgress?.({ stage: 'convert' })
+      if (paged.kind === 'pdf') await importPdfPage(this.mgr.context, paged.data, page, this.pdfAssets())
+      else await addPicture(this.db, paged.name, paged.data)
+      const svc = new AcApLayerService(this.db)
+      for (const name of paged.hiddenLayers) if (this.db.tables.layerTable.getAt(name)) svc.setLayerOn(name, false)
+    } finally {
+      this.closing = false
+    }
+    if (this.paged !== paged) return
+    onProgress?.({ stage: 'render', percent: 100 })
+    this._isOpen = true
+    // layoutSwitched of the new document was suppressed by `closing`
+    this.turnView()
+    void this.trackOpenFit()
+    this.emit('contentChanged')
   }
 
   interruptWaits(): void {
@@ -396,13 +487,9 @@ export class MlightcadEngine implements CadEngine {
     }
   }
 
-  private async openNow(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource): Promise<OpenedDrawing> {
-    dropPrefetched()
-    this.missedSeen.clear() // fonts of the previous drawing
-    this.turns.clear() // a new drawing is shown unrotated
-    this.pendingNested.clear() // nested references waiting for a file belong to the previous drawing
-    // One drawing at a time: otherwise every open adds a document session that stays in memory, and
-    // right after the open the current document may still be another one (layouts of an empty template).
+  /** One drawing at a time: otherwise every open adds a document session that stays in memory, and
+   *  right after the open the current document may still be another one (layouts of an empty template). */
+  private async closeAll(): Promise<void> {
     this.closing = true
     try {
       for (const d of [...this.mgr.documents]) await this.mgr.closeDocument(d)
@@ -410,6 +497,17 @@ export class MlightcadEngine implements CadEngine {
       this.closing = false
     }
     this._isOpen = false
+  }
+
+  private async openNow(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource, layoutId?: string): Promise<OpenedDrawing> {
+    dropPrefetched()
+    this.missedSeen.clear() // fonts of the previous drawing
+    this.turns.clear() // a new drawing is shown unrotated
+    this.pendingNested.clear() // nested references waiting for a file belong to the previous drawing
+    this.paged = undefined
+    const kind = drawingKind(fileName)
+    if (kind === 'pdf' || kind === 'image') return this.openPagedNow(kind, fileName, data, onProgress, layoutId)
+    await this.closeAll()
     // progress of this open: the engine's own overlay is hidden by the app's CSS, its events drive the app's bar
     const onEvent = (e: AcDbProgressdEventArgs) => onProgress?.(progressOf(e))
     if (onProgress) eventBus.on('open-file-progress', onEvent)
@@ -427,11 +525,11 @@ export class MlightcadEngine implements CadEngine {
     this._isOpen = true
     void this.trackOpenFit()
     this.emit('contentChanged')
-    const layouts = this.layouts()
+    const layouts = this.dbLayouts()
     const listed = listXrefs(this.db)
     const missingXrefs = listed.filter(x => !x.resolved && !x.unloaded).map(x => ({ name: x.blockName, path: x.pathName }))
     const unloadedXrefs = listed.filter(x => x.unloaded).map(x => x.blockName)
-    return { insUnits: this.db.insunits ?? 0, layouts, activeLayoutId: this.activeLayoutId(), missingXrefs, unloadedXrefs }
+    return { insUnits: this.db.insunits ?? 0, layouts, activeLayoutId: this.spaceId(), missingXrefs, unloadedXrefs }
   }
 
   /**
@@ -615,7 +713,7 @@ export class MlightcadEngine implements CadEngine {
   private redrawInsertsOf(blockName: string): void {
     const view = this.view
     const inserts: AcDbEntity[] = []
-    for (const l of this.layouts()) {
+    for (const l of this.dbLayouts()) {
       if (!this.isSheetLoaded(l.id)) continue
       const btr = this.db.tables.blockTable.getIdAt(l.id)
       if (!btr) continue
@@ -654,7 +752,7 @@ export class MlightcadEngine implements CadEngine {
     if (!this._isOpen) return st
     const blocks = this.db.tables.blockTable
     // blocks reachable from the sheets
-    const queue = this.layouts().map(l => blocks.getIdAt(l.id)).filter(b => !!b)
+    const queue = this.dbLayouts().map(l => blocks.getIdAt(l.id)).filter(b => !!b)
     const seen = new Set(queue.map(b => b.objectId))
     for (let i = 0; i < queue.length; i++) {
       for (const e of queue[i].newIterator()) {
@@ -681,6 +779,8 @@ export class MlightcadEngine implements CadEngine {
 
   digest(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void): Promise<DrawingDigest> {
     return this.exclusive(async () => {
+      // a PDF page is imported afresh each time: there are no handles to compare by
+      if (file ? drawingKind(file.name) !== 'cad' : this.paged) throw new Error('revisions of PDF files and pictures are not compared')
       const db = file ? await readSecondaryDatabase(file.name, file.data) : this.db
       return drawingDigest(db, e => this.geometryOf(e), onProgress)
     })
@@ -857,6 +957,8 @@ export class MlightcadEngine implements CadEngine {
   setLayerVisible(name: string, visible: boolean): void {
     const svc = new AcApLayerService(this.db)
     svc.setLayerOn(name, visible)
+    if (visible) this.paged?.hiddenLayers.delete(name)
+    else this.paged?.hiddenLayers.add(name)
     if (visible) {
       const l = this.db.tables.layerTable.getAt(name)
       if (l?.isFrozen) svc.setLayerFrozen(name, false)
@@ -938,13 +1040,18 @@ export class MlightcadEngine implements CadEngine {
   }
 
   viewRotation(): number {
-    return (this.turns.get(this.activeLayoutId()) ?? 0) * 90
+    return (this.turns.get(this.turnKey()) ?? 0) * 90
+  }
+
+  /** Key of the quarter turns: the layout, or the PDF page (all pages share one model space id). */
+  private turnKey(btrId = this.spaceId()): string {
+    return this.paged ? this.activeLayoutId() : btrId
   }
 
   setViewRotation(deg: number): boolean {
     if (!this.canRotateView()) return false
     const q = (((Math.round(deg / 90) % 4) + 4) % 4) as 0 | 1 | 2 | 3
-    const id = this.activeLayoutId()
+    const id = this.turnKey()
     if (q) this.turns.set(id, q)
     else this.turns.delete(id)
     this.turnView()
@@ -964,7 +1071,7 @@ export class MlightcadEngine implements CadEngine {
       }
     }
     lv.__qlTurn = () => {
-      const a = ((this.turns.get(lv.layoutBtrId) ?? 0) * Math.PI) / 2
+      const a = ((this.turns.get(this.turnKey(lv.layoutBtrId)) ?? 0) * Math.PI) / 2
       const cam = lv.internalCamera
       cam.up.set(-Math.sin(a), Math.cos(a), 0)
       cam.rotation.set(0, 0, a)
@@ -978,7 +1085,7 @@ export class MlightcadEngine implements CadEngine {
 
   /** Odd quarter turns: the screen's width runs along the world's Y axis. */
   private turnedSideways(): boolean {
-    return (this.turns.get(this.activeLayoutId()) ?? 0) % 2 === 1
+    return (this.turns.get(this.turnKey()) ?? 0) % 2 === 1
   }
 
   /**
@@ -1001,7 +1108,7 @@ export class MlightcadEngine implements CadEngine {
 
   viewports(): SheetViewport[] {
     if (!this.isOpen) return []
-    const btr = this.db.tables.blockTable.getIdAt(this.activeLayoutId())
+    const btr = this.db.tables.blockTable.getIdAt(this.spaceId())
     if (!btr || btr.isModelSapce) return []
     const out: SheetViewport[] = []
     for (const e of btr.newIterator()) {
@@ -1013,6 +1120,11 @@ export class MlightcadEngine implements CadEngine {
   }
 
   layouts(): CadLayout[] {
+    return this.paged ? this.pagedLayouts(this.paged) : this.dbLayouts()
+  }
+
+  /** Sheets of the open document itself (a PDF page or a picture: its model space). */
+  private dbLayouts(): CadLayout[] {
     const db = this.db
     const seen = new Set<string>()
     const out: (CadLayout & { order: number })[] = []
@@ -1027,13 +1139,62 @@ export class MlightcadEngine implements CadEngine {
   }
 
   activeLayoutId(): string {
+    return this.paged ? this.pagedLayouts(this.paged)[this.paged.page - 1].id : this.spaceId()
+  }
+
+  /** Block table record shown: the model space or a paper sheet of the open document. */
+  private spaceId(): string {
     return this.view.activeLayoutBtrId || this.db.currentSpaceId
   }
 
-  setActiveLayout(id: string): void {
-    if (id === this.activeLayoutId()) return
+  async setActiveLayout(id: string): Promise<void> {
+    if (this.paged) return this.showPage(this.paged, id)
+    if (id === this.spaceId()) return
     this.cancelInput()
+    // the engine switches at once and says so (layoutSwitched → layoutChanged)
     acdbHostApplicationServices().layoutManager.setCurrentLayoutBtrId(id, this.db)
+  }
+
+  /** Show another page of a PDF: it is converted into a new document (see `setActiveLayout`). */
+  private showPage(paged: Paged, id: string): Promise<void> {
+    const sheets = this.pagedLayouts(paged)
+    const page = sheets.findIndex(p => p.id === id) + 1
+    if (page < 1 || (page === paged.page && !paged.failed)) return Promise.resolve()
+    this.cancelInput()
+    const before = paged.failed ? undefined : paged.page
+    paged.page = page
+    paged.failed = false
+    return this.exclusive(async () => {
+      // another page asked for meanwhile, or another file opened: that one is shown instead
+      if (this.paged !== paged || paged.page !== page) return
+      this.emit('busy', true)
+      let error: unknown
+      try {
+        await this.showPaged(paged, page)
+      } catch (e) {
+        if (this.paged === paged && paged.page === page) {
+          error = e
+          // show the previous page again
+          if (before && before !== page) {
+            paged.page = before
+            await this.showPaged(paged, before).catch(() => (paged.failed = true))
+          } else paged.failed = true
+        }
+      } finally {
+        this.emit('busy', false)
+      }
+      if (this.paged !== paged) return
+      if (error) {
+        if (paged.page === before || paged.failed) {
+          this.emit('layoutChanged')
+          this.emit('viewChanged')
+        }
+        throw error instanceof CadError ? error : new CadError('pageFailed', { page: sheets[page - 1].name }, { cause: error })
+      }
+      if (paged.page !== page) return
+      this.emit('layoutChanged')
+      this.emit('viewChanged')
+    })
   }
 
   worldToScreen(p: Pt): Pt {
@@ -1076,7 +1237,7 @@ export class MlightcadEngine implements CadEngine {
    *  for model space or an empty sheet. Hidden objects are left out: far-away rubbish on a switched-off layer
    *  would otherwise shrink the sheet to a dot (fit, print of the whole sheet). */
   private layoutExtents(model = false): Box | undefined {
-    const id = this.activeLayoutId()
+    const id = this.spaceId()
     const btr = this.db.tables.blockTable.getIdAt(id)
     if (!btr || (btr.isModelSapce && !model)) return undefined
     const shown = this.layerShown()
@@ -1133,7 +1294,7 @@ export class MlightcadEngine implements CadEngine {
       })
       const data = await renderer.exportDatabaseToPdf(db, {
         ...options,
-        blockId: this.activeLayoutId(),
+        blockId: this.spaceId(),
         paper: { widthMm: r.widthPt / renderer.PDF_POINTS_PER_MM, heightMm: r.heightPt / renderer.PDF_POINTS_PER_MM },
         fitBox
       })
@@ -1582,7 +1743,7 @@ export class MlightcadEngine implements CadEngine {
     // an object of the model counted through a viewport of this sheet: its geometry mapped onto the sheet
     const vp = viewportId ? this.viewportMapper(viewportId) : undefined
     if (viewportId && !vp) return null
-    const owner = vp ? this.view.modelSpaceBtrId : this.activeLayoutId()
+    const owner = vp ? this.view.modelSpaceBtrId : this.spaceId()
     if (!ent || ent.ownerId !== owner) return null
     const map = vp?.map
     // down the chain of inserts: the transform of the parent of the last object
@@ -1660,7 +1821,7 @@ export class MlightcadEngine implements CadEngine {
   /** A reference of the block `name` anywhere in the drawing (the active layout first). */
   private someReferenceOf(name: string): AcDbBlockReference | undefined {
     const bt = this.db.tables.blockTable
-    const first = bt.getIdAt(this.activeLayoutId())
+    const first = bt.getIdAt(this.spaceId())
     const records = [...(first ? [first] : []), ...bt.newIterator()]
     for (const btr of records) for (const e of btr.newIterator()) if (e instanceof AcDbBlockReference && e.blockName === name) return e
     return undefined
@@ -1668,7 +1829,7 @@ export class MlightcadEngine implements CadEngine {
 
   countBlocks(blockName: string, viaViewport = false, opts: BlockCountOptions = {}): BlockCountResult {
     const db = this.db
-    const layoutId = this.activeLayoutId()
+    const layoutId = this.spaceId()
     const spaces = [layoutId]
     const modelId = this.view.modelSpaceBtrId
     if (viaViewport && modelId && modelId !== layoutId) spaces.push(modelId)
@@ -1806,7 +1967,7 @@ export class MlightcadEngine implements CadEngine {
   linework(box: Box, opts: { layers?: readonly string[]; max?: number } = {}): LineworkPart[] {
     if (!this._isOpen) return []
     const bt = this.db.tables.blockTable
-    const layoutId = this.activeLayoutId()
+    const layoutId = this.spaceId()
     const space = bt.getIdAt(layoutId)
     if (!space) return []
     const max = opts.max ?? 60000

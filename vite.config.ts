@@ -11,6 +11,43 @@ const WORKERS = [
   'node_modules/@mlightcad/cad-simple-viewer/dist/mtext-renderer-worker.js'
 ]
 
+/**
+ * PDF.js of the PDF import (`@mlightcad/cad-pdf-plugin` bundles PDF.js 5.7.284): its worker, CMaps and standard
+ * fonts are served from /pdfjs next to the app — the app's strict policy applies there (no 'unsafe-eval'), and
+ * nothing is fetched from a CDN. `pdfjs-dist` is pinned to the version the plugin bundles: the worker must match.
+ */
+const PDFJS = [
+  { src: 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs', dest: 'pdfjs' },
+  { src: 'node_modules/pdfjs-dist/cmaps', dest: 'pdfjs' },
+  { src: 'node_modules/pdfjs-dist/standard_fonts', dest: 'pdfjs' },
+  // decoders of JPEG 2000 and JBIG2 pictures (scans) and of colour profiles; not quickjs-eval (PDF scripts)
+  ...['jbig2.wasm', 'jbig2_nowasm_fallback.js', 'openjpeg.wasm', 'openjpeg_nowasm_fallback.js', 'qcms_bg.wasm'].map(f => ({
+    src: `node_modules/pdfjs-dist/wasm/${f}`,
+    dest: 'pdfjs/wasm'
+  }))
+]
+
+/**
+ * The PDF plugin carries the PDF.js worker inline, as a 1 MB `data:` URL, which the app's Content-Security-Policy
+ * refuses (and which would weigh on the bundle). It is replaced by the copy in /pdfjs, whose URL the engine sets
+ * in `globalThis.__qlPdfWorkerSrc` before loading the plugin. The plugin also gives PDF.js no `wasmUrl`, so JPEG
+ * 2000 and JBIG2 pictures (scans) could not be decoded: it is added from `globalThis.__qlPdfWasmUrl`. The build
+ * stops if the plugin no longer looks so.
+ */
+function pdfWorkerFromApp(): Plugin {
+  const inline = /const (\w+) = new URL\("data:text\/javascript;base64,[A-Za-z0-9+/=]+"(?:, import\.meta\.url)?\);\s*(\w+)\.workerSrc = \1\.href;/
+  const params = /(function \w+\(\w+\) \{\s*return \{\s*data: \w+,\s*\.\.\.\w+\(\w+\),\s*cMapPacked: !0)/
+  return {
+    name: 'quantlibre-pdf-worker',
+    transform(code, id) {
+      if (!/cad-pdf-plugin[\\/]dist[\\/]cad-pdf-plugin-cad-pdf-plugin-[\w-]+\.js$/.test(id.split('?')[0])) return null
+      if (!inline.test(code)) throw new Error('@mlightcad/cad-pdf-plugin: the inline PDF.js worker was not found — check vite.config.ts')
+      if (!params.test(code)) throw new Error('@mlightcad/cad-pdf-plugin: the PDF.js document parameters were not found — check vite.config.ts')
+      return { code: code.replace(inline, '$2.workerSrc = globalThis.__qlPdfWorkerSrc || "";').replace(params, '$1, wasmUrl: globalThis.__qlPdfWasmUrl'), map: null }
+    }
+  }
+}
+
 type HeaderRule = { source: string; headers: { key: string; value: string }[] }
 const RULES = (vercel as { headers: HeaderRule[] }).headers.map(r => ({ re: new RegExp(`^${r.source}$`), headers: r.headers }))
 
@@ -86,7 +123,14 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'VITE_')
   return {
     base: './',
-    plugins: [vercelHeaders(), viteStaticCopy({ targets: WORKERS.map(src => ({ src, dest: 'workers' })) }), cspFromVercel(env.VITE_QL_ASSETS_URL)],
+    plugins: [
+      vercelHeaders(),
+      viteStaticCopy({ targets: [...WORKERS.map(src => ({ src, dest: 'workers' })), ...PDFJS] }),
+      pdfWorkerFromApp(),
+      cspFromVercel(env.VITE_QL_ASSETS_URL)
+    ],
+    // not pre-bundled in development, so that `pdfWorkerFromApp` sees its files there too
+    optimizeDeps: { exclude: ['@mlightcad/cad-pdf-plugin'] },
     server: { host: '127.0.0.1', port: 5180, strictPort: true },
     preview: { host: '127.0.0.1', port: 5181, strictPort: true },
     build: {

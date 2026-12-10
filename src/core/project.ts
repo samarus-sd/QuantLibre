@@ -682,10 +682,10 @@ export class ProjectStore {
     })
   }
 
-  /** Find a project file by name without extension (how xrefs refer to files). */
+  /** Find a project DWG / DXF file by name without extension (how xrefs refer to files); PDFs and pictures are not. */
   drawingByBaseName(name: string): DrawingRef | undefined {
     const key = name.toLowerCase()
-    return this._p.drawings.find(d => d.name.replace(/\.(dwg|dxf)$/i, '').toLowerCase() === key)
+    return this._p.drawings.find(d => /\.(dwg|dxf)$/i.test(d.name) && d.name.replace(/\.(dwg|dxf)$/i, '').toLowerCase() === key)
   }
 
   setDrawingUnits(id: string, insUnits: number): void {

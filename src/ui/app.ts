@@ -4,6 +4,7 @@
 // sub-folders), the drawing view, measurements / zones and details at the bottom, status bar.
 // Every visible string goes through i18n (English first; Spanish, Russian).
 import { type Box, boxOf, isSelfIntersecting } from '../core/geometry'
+import { DRAWING_EXTENSIONS, drawingKind } from '../core/fileKinds'
 import { projectFromJson, projectToJson, quantitiesCsv } from '../core/exchange'
 import {
   DEFAULT_MARKER,
@@ -34,7 +35,7 @@ import { ProjectLock } from '../storage/projectLock'
 import { buildTree, folderPathText, type TreeNode, wouldCycle } from '../core/tree'
 import { diffDigests, LOW_HANDLE_MATCH, nextRevisionLabel, reviewLines, sheetMap, sheetTolerance } from '../core/revisions'
 import { fmt, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
-import { type CadEngine, type CadFont, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
+import { CadError, type CadEngine, type CadFont, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
 import { Overlay } from '../app/overlay'
 import { type MeasureMode, Session, type SessionState } from '../app/session'
 import { calibrateTool, checkScaleTool, countSameTool, layerPickTool, manualTool, measureTool, refreshHover, type RegionScaleChoice, scaleRegionTool, type Sheet, targetRegionNext, type ToolContext, ToolManager, zoomWindowTool } from '../app/tools'
@@ -88,7 +89,16 @@ export const COPYRIGHT = 'Copyright © 2026 Sergei Sorvenkov'
 export const SOURCE_URL = 'https://github.com/samarus-sd/QuantLibre'
 const GPL_URL = 'https://www.gnu.org/licenses/gpl-3.0.html'
 const MAX_FILE_MB = 512
-const ACCEPT = ['.dwg', '.dxf']
+/** Files that can be a drawing: DWG, DXF, PDF, pictures. */
+const ACCEPT = DRAWING_EXTENSIONS
+/** Files that can be an external reference. */
+const XREF_ACCEPT = ['.dwg', '.dxf']
+
+/** An error for the user: the engine's own (coded) errors in the user's language, others as they come. */
+function errorText(e: unknown): string {
+  if (e instanceof CadError) return t(`cadError.${e.code}` as MessageKey, e.params)
+  return e instanceof Error ? e.message : String(e)
+}
 const LOCALE_KEY = 'quantlibre.locale'
 const KIND_ICON: Record<GroupKind, IconName> = { area: 'area', length: 'length', count: 'count', volume: 'volume' }
 const SNAP_ICON: Record<SnapMode, IconName> = {
@@ -1234,12 +1244,17 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       return l?.drawingId === drawingId && l.layoutId === layoutId
     })
     session.set({ layoutId, selectedLineIds: keep })
+    // a PDF page asked for twice: the status bar may be stale
+    renderSheetStatus()
+    // each PDF page shown is a new document: apply its kept view again
+    if (drawingKind(store.drawing(drawingId)?.name ?? '') !== 'cad') fitted.delete(layoutId)
     fitFirstTime(layoutId)
     syncViewportRegions(layoutId)
     renderLayers()
     void local.setMeta('lastSheet', { projectId: store.project.id, drawingId, layoutId })
   })
   engine.on('cursor', a => session.set({ cursor: a as { x: number; y: number } }))
+  engine.on('busy', on => setBusy(on ? t('status.preparingSheet') : undefined))
   let fontsTimer: ReturnType<typeof setTimeout> | undefined
   const fontListeners = new Set<() => void>()
   engine.on('fontsChanged', () => {
@@ -1524,9 +1539,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   const opens = new OpenQueue<{ data: ArrayBuffer; name: string }>(
     r => openNow(r.id, r.layoutId, r.interactive, r.override),
     // a request for the drawing being opened: only its sheet, once it is open
-    r => {
-      if (r.layoutId && session.state.drawingId === r.id && engine.activeLayoutId() !== r.layoutId) engine.setActiveLayout(r.layoutId)
-    },
+    r => (r.layoutId && session.state.drawingId === r.id && engine.activeLayoutId() !== r.layoutId ? showSheet(r.layoutId) : undefined),
     // the open in progress may be binding references: it stops at once instead of after them
     () => engine.interruptWaits()
   )
@@ -1548,6 +1561,16 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     return opens.request({ id, layoutId, interactive, override })
   }
 
+  /** Show a sheet of the open drawing; a PDF page that cannot be shown is reported (the sheet before stays). */
+  async function showSheet(layoutId: string): Promise<void> {
+    try {
+      await engine.setActiveLayout(layoutId)
+    } catch (e) {
+      const text = errorText(e)
+      status(text.charAt(0).toLocaleUpperCase() + text.slice(1), 'error', undefined, 'drawing')
+    }
+  }
+
   /** The file the engine shows for the current drawing (its current revision; not an older one being viewed). */
   let shownFileId: string | undefined
 
@@ -1557,7 +1580,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const projectId = store.project.id
     shownFileId = undefined
     if (session.state.drawingId === id && engine.isOpen && !override) {
-      if (layoutId) engine.setActiveLayout(layoutId)
+      if (layoutId) await showSheet(layoutId)
       return
     }
     await tools.stop()
@@ -1571,7 +1594,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     progress.open(t('status.opening', { name: drawingTitle(d) }))
     const t0 = performance.now()
     try {
-      const res = await engine.open(override?.name ?? d.name, src.data, p => progress.update(p), xrefSource)
+      const res = await engine.open(override?.name ?? d.name, src.data, p => progress.update(p), xrefSource, layoutId)
       // the project was switched or the drawing deleted while it was opening: it is not shown
       if (store.project.id !== projectId || !store.drawing(id)) return
       fitted.clear()
@@ -1582,7 +1605,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       if (!override) store.setDrawingUnits(id, res.insUnits)
       session.set({ drawingId: id, layoutId: res.activeLayoutId, selectedLineIds: [], ...(override ? {} : { viewingRevisionId: undefined }) })
       if (!override) renderRevisionBanner()
-      if (layoutId && layoutId !== res.activeLayoutId) engine.setActiveLayout(layoutId)
+      if (res.pagesLeftOut) status(t('status.pdfPagesCut', { n: res.pagesLeftOut, max: res.layouts.length }), 'warn')
+      if (layoutId && layoutId !== res.activeLayoutId) await showSheet(layoutId)
       else {
         fitFirstTime(res.activeLayoutId)
         if (!override) syncViewportRegions(res.activeLayoutId)
@@ -1598,7 +1622,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       setNav(navMode)
       renderLayers()
     } catch (e) {
-      status(t('status.openFailed', { name: d.name, error: (e as Error).message }), 'error', undefined, 'drawing')
+      // the drawing shown before was closed for this one: nothing is shown now
+      if (!engine.isOpen && store.project.id === projectId) session.set({ drawingId: undefined, layoutId: undefined, selectedLineIds: [] })
+      status(t('status.openFailed', { name: d.name, error: errorText(e) }), 'error', undefined, 'drawing')
     } finally {
       openActive = false
       progress.hide()
@@ -1775,7 +1801,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         // nested deeper than the engine follows: said apart — they are not missing
         for (const n of res.nestedTooDeep ?? []) if (!tooDeep.includes(n)) tooDeep.push(n)
       } catch (e) {
-        status(t('xref.failed', { name: x.name, error: (e as Error).message }), 'warn')
+        status(t('xref.failed', { name: x.name, error: errorText(e) }), 'warn')
         missing.push(x)
       }
     }
@@ -1810,7 +1836,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const have = await local.fileIds()
     const fresh: Omit<DrawingRef, 'id' | 'addedAt'>[] = []
     for (const f of files) {
-      if (!ACCEPT.some(ext => f.name.toLowerCase().endsWith(ext)) || f.size > MAX_FILE_MB * 1048576) continue
+      if (!XREF_ACCEPT.some(ext => f.name.toLowerCase().endsWith(ext)) || f.size > MAX_FILE_MB * 1048576) continue
       setBusy(t('status.saving', { name: f.name }))
       try {
         const data = await f.arrayBuffer()
@@ -1843,7 +1869,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const found: File[] = []
     for (const f of all) {
       const key = baseName(f.name).toLowerCase()
-      if (wanted.has(key) && ACCEPT.some(ext => f.name.toLowerCase().endsWith(ext))) {
+      if (wanted.has(key) && XREF_ACCEPT.some(ext => f.name.toLowerCase().endsWith(ext))) {
         found.push(f)
         wanted.delete(key)
       }
@@ -2789,9 +2815,14 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
    */
   async function newRevision(d: DrawingRef, file: File, data?: ArrayBuffer) {
     if (!ACCEPT.some(ext => file.name.toLowerCase().endsWith(ext)) || file.size > MAX_FILE_MB * 1048576) return status(t('status.badExt', { name: file.name, ext: ACCEPT.join(', ') }), 'warn')
+    // a PDF stays a PDF, a picture a picture: the sheets of another kind of file are not the same sheets
+    const kind = drawingKind(d.name)
+    if (drawingKind(file.name) !== kind) return status(t('rev.otherKind', { name: file.name, drawing: drawingTitle(d) }), 'warn')
     const bytes = data ?? (await file.arrayBuffer())
     if ((await sha256Hex(bytes)) === d.fileId) return status(t('rev.sameFile', { name: drawingTitle(d) }), 'warn')
     const cur = store.currentRevision(d)
+    // PDF pages and pictures have no object handles: no comparison, every measurement is to be checked
+    const comparable = kind === 'cad'
     const label = h('input', { value: nextRevisionLabel(store.revisionsOf(d).map(r => r.label)), maxlength: '40' })
     const note = h('input', { maxlength: '500', placeholder: t('rev.notePh') })
     const cmp = h('input', { type: 'checkbox', checked: true })
@@ -2801,7 +2832,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         [
           h('p', { class: 'muted' }, t('rev.dlg.intro', { file: file.name, current: cur.label })),
           h('div', { class: 'row', style: 'gap:12px;align-items:flex-end' }, h('label', { class: 'field' }, t('rev.dlg.label'), label), h('label', { class: 'field', style: 'flex:1' }, t('rev.dlg.note'), note)),
-          h('label', { class: 'radiorow' }, cmp, h('span', null, t('rev.dlg.compare', { label: cur.label })))
+          comparable ? h('label', { class: 'radiorow' }, cmp, h('span', null, t('rev.dlg.compare', { label: cur.label }))) : h('p', { class: 'muted small' }, t('rev.dlg.noCompare'))
         ],
         ok => resolve(ok),
         t('rev.dlg.ok')
@@ -2819,8 +2850,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     setBusy(t('rev.comparing', { name: drawingTitle(d) }))
     try {
       // the previous revision on screen is compared as loaded; otherwise it is read aside
-      const onScreen = cmp.checked && session.state.drawingId === d.id && !session.state.viewingRevisionId && shownFileId === d.fileId && engine.isOpen
-      const prevSrc = cmp.checked && !onScreen ? await readDrawingData(d, true) : undefined
+      const onScreen = comparable && cmp.checked && session.state.drawingId === d.id && !session.state.viewingRevisionId && shownFileId === d.fileId && engine.isOpen
+      const prevSrc = comparable && cmp.checked && !onScreen ? await readDrawingData(d, true) : undefined
       if ((onScreen || prevSrc) && engine.digest) {
         const prev = await engine.digest(prevSrc ? { name: d.name, data: prevSrc.data } : undefined)
         const next = await engine.digest({ name: file.name, data: bytes })
@@ -2840,7 +2871,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       const rec = await local.putFile(file.name, bytes)
       store.addRevision(d.id, { fileId: rec.id, name: file.name, size: rec.size }, { label: newLabel, note: note.value, summary, sheetMap: map, reviews, renumbered: view?.diff.renumbered })
     } catch (e) {
-      status(t('rev.failed', { error: (e as Error).message }), 'error')
+      status(t('rev.failed', { error: errorText(e) }), 'error')
       return
     } finally {
       setBusy(undefined)
@@ -2851,7 +2882,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const keep = viewToKeep(d.id)
     if (session.state.drawingId === d.id) session.set({ drawingId: undefined, layoutId: undefined })
     await openDrawing(d.id)
-    keepView(keep)
+    await keepView(keep)
     await checkMissing()
     const xrefNote = view && (view.prev.xrefs?.length || view.next.xrefs?.length) ? ` ${t('rev.xrefNote')}` : ''
     if (summary)
@@ -2879,6 +2910,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const list = store.revisionsOf(d)
     const prevRev = list[list.findIndex(r => r.id === cur.id) - 1]
     if (!prevRev || !engine.digest || shownFileId !== d.fileId) return
+    if (drawingKind(d.name) !== 'cad') return status(t('rev.noCompareKind'), 'warn')
     const f = await local.getFile(prevRev.fileId)
     if (!f) return status(t('rev.fileMissing', { label: prevRev.label }), 'error')
     setBusy(t('rev.comparing', { name: drawingTitle(d) }))
@@ -2888,7 +2920,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       if (session.state.drawingId !== d.id) return
       session.set({ revisionView: { drawingId: d.id, label: cur.label, prev, next, diff: diffDigests(prev, next) }, showChanges: true })
     } catch (e) {
-      status(t('rev.failed', { error: (e as Error).message }), 'error')
+      status(t('rev.failed', { error: errorText(e) }), 'error')
     } finally {
       setBusy(undefined)
     }
@@ -2902,7 +2934,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const keep = viewToKeep(d.id)
     session.set({ viewingRevisionId: r.id, drawingId: undefined, layoutId: undefined, selectedLineIds: [] })
     await openDrawing(d.id, undefined, true, { data: f.data, name: r.name })
-    keepView(keep)
+    await keepView(keep)
     renderRevisionBanner()
     status(t('rev.viewing', { label: r.label, name: drawingTitle(d) }))
   }
@@ -2913,7 +2945,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     session.set({ viewingRevisionId: undefined, drawingId: undefined, layoutId: undefined })
     renderRevisionBanner()
     await openDrawing(id)
-    keepView(view)
+    await keepView(view)
   }
 
   /** The sheet and view of a drawing that is reopened with another revision of its file. */
@@ -2925,11 +2957,11 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   }
 
   /** Same sheet (by name) and same place after reopening: revisions are compared where the user looks. */
-  function keepView(v: { sheet: string; box: Box } | undefined) {
+  async function keepView(v: { sheet: string; box: Box } | undefined) {
     if (!v || !engine.isOpen || !engine.setViewBox) return
     const layout = engine.layouts().find(l => l.name === v.sheet)
     if (!layout) return
-    if (engine.activeLayoutId() !== layout.id) engine.setActiveLayout(layout.id)
+    if (engine.activeLayoutId() !== layout.id) await showSheet(layout.id)
     fitted.add(layout.id)
     viewShown++
     requestAnimationFrame(() => requestAnimationFrame(() => engine.isOpen && engine.activeLayoutId() === layout.id && engine.setViewBox?.(v.box)))
@@ -3069,8 +3101,12 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (session.state.drawingId !== v.drawingId || session.state.layoutId !== v.layoutId) {
       await openDrawing(v.drawingId, v.layoutId)
       if (session.state.drawingId !== v.drawingId) return
-      if (engine.activeLayoutId() !== v.layoutId) engine.setActiveLayout(v.layoutId)
+      if (engine.activeLayoutId() !== v.layoutId) await showSheet(v.layoutId)
+      if (engine.activeLayoutId() !== v.layoutId) return
     }
+    // a pending first fit must not undo this
+    fitted.add(v.layoutId)
+    viewShown++
     if (v.hiddenLayers) {
       const hidden = new Set(v.hiddenLayers)
       for (const l of engine.layers()) if (l.visible === hidden.has(l.name)) engine.setLayerVisible(l.name, !hidden.has(l.name))
@@ -4610,10 +4646,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             extra: [scaleTag(d, l.id), multTag(d.sheetMultipliers?.[l.id], t('mult.sheetTip', { m: fmt(d.sheetMultipliers?.[l.id] ?? 1, 4) })), cnt ? h('span', { class: 'badge' }, cnt) : null],
             className: 'sheet' + (l.id === s.layoutId ? ' current' : ''),
             selected: false,
-            onClick: () => engine.setActiveLayout(l.id),
+            onClick: () => void showSheet(l.id),
             onMenu: e =>
               openMenu({ x: e.clientX, y: e.clientY }, [
-                { label: t('cmd.open'), icon: 'sheet', run: () => engine.setActiveLayout(l.id) },
+                { label: t('cmd.open'), icon: 'sheet', run: () => void showSheet(l.id) },
                 { label: t('mult.sheetCmd'), icon: 'multiplier', disabled: store.readOnly, run: () => void drawingMultiplierDialog(d, { id: l.id, name: l.name }) }
               ])
           })
@@ -6127,7 +6163,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       await openDrawing(lastSheet.drawingId, lastSheet.layoutId, false)
     } catch (e) {
       console.error(e)
-      status(t('status.openFailed', { name: store.drawing(lastSheet.drawingId)?.name ?? '', error: (e as Error).message }), 'error', undefined, 'drawing')
+      status(t('status.openFailed', { name: store.drawing(lastSheet.drawingId)?.name ?? '', error: errorText(e) }), 'error', undefined, 'drawing')
     }
   }
   closeMenu()
@@ -6376,6 +6412,6 @@ function buildShell(cmds: Commands): HTMLElement {
     ),
     h('input', { id: 'fileInput', type: 'file', accept: ACCEPT.join(','), multiple: true, hidden: true }),
     h('input', { id: 'projInput', type: 'file', accept: '.json', hidden: true }),
-    h('input', { id: 'xrefInput', type: 'file', accept: ACCEPT.join(','), multiple: true, hidden: true })
+    h('input', { id: 'xrefInput', type: 'file', accept: XREF_ACCEPT.join(','), multiple: true, hidden: true })
   )
 }

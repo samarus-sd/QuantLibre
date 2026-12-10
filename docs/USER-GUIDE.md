@@ -84,7 +84,7 @@ The ribbon fits the width of the window. When a tab does not fit, small buttons 
 
 ### Adding drawings
 
-Use **Add** (Home or Drawings tab), or drag DWG/DXF files into the window. A dialog lists the files:
+Use **Add** (Home or Drawings tab), or drag DWG/DXF files into the window (PDF files and pictures too, see [PDF files and pictures](#pdf-files-and-pictures)). A dialog lists the files:
 
 - **Add this file** – tick the files you want.
 - **Short name** – the name shown in the tree and tables (default: the file name). The file name stays visible in **Details**.
@@ -136,6 +136,16 @@ A drawing may reference other drawings (xrefs).
 ### Opening a drawing
 
 Click a drawing in the tree. A progress panel shows the stages (reading the file, parsing, building objects, drawing, external references "k of n") and elapsed time. Clicking the same drawing again while it opens does not start a second opening. The last drawing and sheet you worked on reopen when you start the application. Each sheet opens with the view it had when you last looked at it (kept in this browser, per project); a sheet never shown before is fitted to the drawing. Parsed drawings are cached to open faster next time; **Clear drawing cache** on the Drawings tab frees that space (drawings and projects are not affected).
+
+### PDF files and pictures
+
+Besides DWG and DXF, a drawing can be a **PDF** file or a **picture** (PNG, JPEG): add them like any drawing.
+
+- **PDF.** Each page is a sheet of the drawing, named "Page 1", "Page 2", … with the page label of the file when it has one ("Page 3 (A-101)"). Like the layout names of a DWG, these names come from the file and are the same in every interface language, so measurements, checks and exports always name the sheet the same way. Opening a page turns its vector content into drawing objects: lines, polylines, arcs and circles, texts, filled areas, and a content repeated on the page (a symbol drawn the same way many times) into blocks. Measuring by object, snap, "All such blocks" and "Room by click" therefore work on a vector PDF as on a DWG. Only the page shown is converted; switching to another page converts that one ("Preparing the page…"). Each page keeps its own view and rotation, and layers you switch off stay off on the other pages. If a page cannot be shown, a message says so and the page shown before stays; click the page again to retry. At most 500 pages of a file are offered as sheets — a message says how many are left out. A PDF protected by a password cannot be opened: save a copy without the password. A scanned page is a picture inside the PDF: it is shown, and you measure on it by points.
+- **Picture.** A PNG or JPEG is one sheet with the picture on it. There are no objects: measure by points. A photo is shown upright as the camera recorded it. Pictures of more than 150 million pixels (an A0 scan at 300 dpi is about 140 million) are not opened: scale them down first.
+- **Scale.** A PDF page is in millimetres of the paper (1 point = 0.3528 mm); a picture is sized by the resolution its file states (96 dpi if it states none). The scale is therefore *not checked*: calibrate every sheet (see [Calibration](#calibration)) — on a plan at 1:100, a known dimension of 5 m — before measuring.
+- **Revisions** of a PDF or a picture are added as for a DWG, but they are not compared: every measurement of the drawing is marked to check (see [Revisions](#10-revisions)). A new revision must be a file of the same kind.
+- TIFF pictures are not supported: save the scan as PNG or PDF.
 
 **3D solids and regions.** Solids (ACIS bodies: 3D solids, regions, surfaces) are drawn by their edges when the drawing stores them, otherwise only as their bounding boxes, and a few cannot be drawn at all. When a drawing has such objects that are not drawn as they are, a message in the notification bell (top right of the drawing) says how many; do not measure or snap on them, check against the source drawing.
 

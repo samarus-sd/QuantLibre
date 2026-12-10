@@ -1,6 +1,7 @@
 // Project package ".quantlibre": one zip with the project, the files of all its drawings (every
 // revision) and its BOQ templates, to move a project between computers and browsers. A package is
 // untrusted: only known entry names, limited sizes and counts, every file checked against its SHA-256.
+import { packageExtension } from './fileKinds'
 import { strFromU8, strToU8, Unzip, UnzipInflate, zipSync, type Zippable } from 'fflate'
 
 import { t } from '../i18n'
@@ -16,8 +17,8 @@ export interface PackageManifest {
 }
 
 const LIMITS = { entries: 5000, file: 512 * 1048576, project: 100 * 1048576, total: 4 * 1024 * 1048576 }
-/** A file entry: a drawing (dwg, dxf) or a BOQ template (xlsx), named by its SHA-256. */
-const FILE = /^(?:drawings\/([0-9a-f]{64})\.(dwg|dxf)|boq\/([0-9a-f]{64})\.(xlsx))$/
+/** A file entry: a drawing (dwg, dxf, pdf, png, jpg) or a BOQ template (xlsx), named by its SHA-256. */
+const FILE = /^(?:drawings\/([0-9a-f]{64})\.(dwg|dxf|pdf|png|jpg)|boq\/([0-9a-f]{64})\.(xlsx))$/
 
 export type PackageFileKind = 'drawing' | 'boq'
 
@@ -40,7 +41,7 @@ export function buildPackage(
   if (quantitiesJson) zip['quantities.json'] = [strToU8(quantitiesJson), { level: 6 }]
   for (const f of files) {
     const boq = f.kind === 'boq'
-    const path = boq ? `boq/${f.sha256}.xlsx` : `drawings/${f.sha256}.${/\.dxf$/i.test(f.name) ? 'dxf' : 'dwg'}`
+    const path = boq ? `boq/${f.sha256}.xlsx` : `drawings/${f.sha256}.${packageExtension(f.name)}`
     if (zip[path]) continue
     zip[path] = [f.data, { level: boq ? 6 : 0 }]
     manifest.files.push({ path, sha256: f.sha256, name: f.name.slice(0, 260), size: f.data.byteLength })

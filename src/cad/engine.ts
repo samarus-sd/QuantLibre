@@ -5,6 +5,27 @@ import type { Box, BulgeVertex } from '../core/geometry'
 import type { Pt } from '../core/model'
 import type { DrawingDigest } from '../core/revisions'
 
+/**
+ * What can go wrong with a file the engine opens, for the app to say in the user's language (`code`, with
+ * `params` for the message). Other errors are the engine's own and carry only an English message.
+ * - `pdfInvalid` — not a PDF, or damaged; `pdfPassword` — the PDF needs a password; `pdfNoPages`;
+ * - `pageFailed` — a page could not be converted (`page`: its name);
+ * - `pictureInvalid` — not a PNG or JPEG the engine can read; `pictureTooLarge` — more pixels than it takes
+ *   (`megapixels`, `max`).
+ */
+export type CadErrorCode = 'pdfInvalid' | 'pdfPassword' | 'pdfNoPages' | 'pageFailed' | 'pictureInvalid' | 'pictureTooLarge'
+
+export class CadError extends Error {
+  constructor(
+    readonly code: CadErrorCode,
+    readonly params: Record<string, string | number> = {},
+    options?: { cause?: unknown }
+  ) {
+    super(`${code}${Object.keys(params).length ? ` ${JSON.stringify(params)}` : ''}`, options)
+    this.name = 'CadError'
+  }
+}
+
 export interface CadLayout {
   id: string
   name: string
@@ -124,6 +145,8 @@ export interface OpenedDrawing {
   missingXrefs: XrefRef[]
   /** External references the drawing has unloaded (AutoCAD: Unload): shown as nothing, no file wanted. */
   unloadedXrefs?: string[]
+  /** Pages of a PDF beyond those offered as sheets (a very long set is cut). */
+  pagesLeftOut?: number
 }
 
 export interface XrefRef {
@@ -172,8 +195,12 @@ export interface BlockCountOptions {
   within?: Box
 }
 
-/** `contentChanged` — the objects of the drawing changed (opened, xref attached): cached geometry is stale. */
-export type CadEvent = 'viewChanged' | 'layoutChanged' | 'cursor' | 'fontsChanged' | 'contentChanged'
+/**
+ * `contentChanged` — the objects of the drawing changed (opened, xref attached): cached geometry is stale.
+ * `busy` — the engine prepares the sheet asked for by `setActiveLayout` (a PDF page is converted): `true` while
+ * it works, then `false`.
+ */
+export type CadEvent = 'viewChanged' | 'layoutChanged' | 'cursor' | 'fontsChanged' | 'contentChanged' | 'busy'
 
 /** A font used by the open drawing (text styles and inline MTEXT fonts). */
 export interface CadFont {
@@ -231,14 +258,21 @@ export interface CadEngine {
   /**
    * Open a drawing; `onProgress` receives the stages and the share done while it opens. `xrefs` finds the files
    * of its external references: the engine may start reading them while the drawing itself is still opening
-   * (they are attached by `attachXref` all the same).
+   * (they are attached by `attachXref` all the same). The file may be a PDF (each page a sheet) or a picture
+   * (one sheet) when `info.formats` lists it; `layoutId` — the sheet to show first, if the engine can start there
+   * (a PDF page: only that page is imported).
    */
-  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource): Promise<OpenedDrawing>
+  open(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource, layoutId?: string): Promise<OpenedDrawing>
   readonly isOpen: boolean
 
   layouts(): CadLayout[]
   activeLayoutId(): string
-  setActiveLayout(id: string): void
+  /**
+   * Show a sheet. Resolves once it is shown (`layoutChanged` has been sent): a PDF page is converted first,
+   * meanwhile `busy`. Of several requests the last wins; the earlier ones resolve without showing theirs.
+   * Rejects (a `CadError`) when the page cannot be shown: the sheet shown before is shown again.
+   */
+  setActiveLayout(id: string): Promise<void>
 
   /** World (active layout) → CSS pixels relative to the view element. */
   worldToScreen(p: Pt): Pt

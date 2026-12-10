@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://quantlibre.app/format/package.schema.json",
   "title": "QuantLibre package manifest (manifest.json inside a .quantlibre zip)",
-  "description": "A package is a zip: project.json (see project.schema.json), manifest.json (this), drawings/<sha256>.dwg|dxf, boq/<sha256>.xlsx and, optionally, quantities.json (see quantities.schema.json). Every file is named and checked by its SHA-256; other entries are ignored.",
+  "description": "A package is a zip: project.json (see project.schema.json), manifest.json (this), drawings/<sha256>.dwg|dxf|pdf|png|jpg, boq/<sha256>.xlsx and, optionally, quantities.json (see quantities.schema.json). Every file is named and checked by its SHA-256; other entries are ignored.",
   "type": "object",
   "required": ["format", "version", "createdAt", "files"],
   "additionalProperties": false,
@@ -17,7 +17,7 @@
         "required": ["path", "sha256", "name", "size"],
         "additionalProperties": false,
         "properties": {
-          "path": { "type": "string", "pattern": "^(drawings/[0-9a-f]{64}\\.(dwg|dxf)|boq/[0-9a-f]{64}\\.xlsx)$" },
+          "path": { "type": "string", "pattern": "^(drawings/[0-9a-f]{64}\\.(dwg|dxf|pdf|png|jpg)|boq/[0-9a-f]{64}\\.xlsx)$" },
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "name": { "type": "string", "maxLength": 260, "description": "The file's own name." },
           "size": { "type": "integer", "minimum": 0 }

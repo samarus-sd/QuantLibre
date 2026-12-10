@@ -34,7 +34,7 @@ A zip with:
 |---|---|
 | `project.json` | The project |
 | `manifest.json` | `format: quantlibre-package`, version, creation time and the list of files below with their SHA-256, original name and size |
-| `drawings/<sha256>.dwg` or `.dxf` | Drawing files (none, current revisions, or all revisions — chosen when saving) |
+| `drawings/<sha256>.dwg`, `.dxf`, `.pdf`, `.png` or `.jpg` | Drawing files: DWG, DXF, PDF, pictures (none, current revisions, or all revisions — chosen when saving) |
 | `boq/<sha256>.xlsx` | Bills of quantities linked to the project |
 | `quantities.json` | The computed quantities |
 
