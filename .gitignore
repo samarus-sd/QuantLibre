@@ -48,6 +48,8 @@ samples-local/
 *.quantlibre.json
 *.qslibre.json
 *-quantities.csv
+# the demo project served with the app (its drawings are made up, see docs/USER-GUIDE.md)
+!public/demo/demo-office.quantlibre
 
 # Internal documents (developer docs, changelog, dev log, plans): kept local, never published —
 # only the user documentation is in the repository

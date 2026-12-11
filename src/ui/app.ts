@@ -83,6 +83,8 @@ import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, rulerTool, se
 import type { XrefFileSource } from '../cad/engine'
 
 export const APP_VERSION = '0.2.0'
+/** The demo project, in `public/demo/` (made outside the repository from the demo drawings). */
+const DEMO_PACKAGE = 'demo-office.quantlibre'
 /** Complete source code of the application (GPL: shown next to the application in About). */
 /** Copyright holder (legal notice, not translated). */
 export const COPYRIGHT = 'Copyright © 2026 Sergei Sorvenkov'
@@ -1728,23 +1730,48 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     inp.click()
   }
 
+  /** The demo project shipped with the application: a package served next to it, opened like any other. */
+  async function openDemo() {
+    setBusy(t('demo.loading'))
+    let file: File
+    try {
+      const res = await fetch(`${import.meta.env.BASE_URL}demo/${DEMO_PACKAGE}`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      file = new File([await res.blob()], DEMO_PACKAGE)
+    } catch (e) {
+      return status(t('demo.failed', { error: (e as Error).message }), 'error', undefined, 'import')
+    } finally {
+      setBusy(undefined)
+    }
+    // show a drawing at once, not the empty view
+    if (await importPackage(file)) {
+      const d = store.project.drawings.find(x => x.role !== 'xref')
+      if (d) await openDrawing(d.id)
+    }
+  }
+
   /** Open a package: its drawings go into this browser (checked by hash), then the project opens. */
-  async function importPackage(file: File) {
+  async function importPackage(file: File): Promise<boolean> {
     setBusy(t('pkg.reading', { name: file.name }))
     try {
       if (file.size > 4 * 1024 * 1048576) throw new Error(t('pkg.tooBig'))
       const pkg = await readPackage(new Uint8Array(await file.arrayBuffer()))
       const p = projectFromJson(pkg.projectJson)
-      if (await lock.lockedElsewhere(p.id)) return status(t('readOnly.replaceLocked', { name: projectName(p) }), 'error')
+      if (await lock.lockedElsewhere(p.id)) {
+        status(t('readOnly.replaceLocked', { name: projectName(p) }), 'error')
+        return false
+      }
       const existing = await local.loadProject(p.id)
       setBusy(undefined)
-      if (existing && !(await confirmDlg(t('pkg.replace'), t('pkg.replace.text', { name: projectName(existing.project) }), t('pkg.replace.ok')))) return
+      if (existing && !(await confirmDlg(t('pkg.replace'), t('pkg.replace.text', { name: projectName(existing.project) }), t('pkg.replace.ok')))) return false
       setBusy(t('pkg.reading', { name: file.name }))
       for (const f of pkg.files) await local.putFile(f.name, f.data.slice().buffer)
-      if (!(await switchProject(p))) return
+      if (!(await switchProject(p))) return false
       status(t('pkg.opened', { name: projectName(p), n: pkg.files.length }))
+      return true
     } catch (e) {
       status(t('status.importFailed', { error: (e as Error).message }), 'error', undefined, 'import')
+      return false
     } finally {
       setBusy(undefined)
     }
@@ -3962,6 +3989,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     projInput.value = ''
   })
   document.querySelectorAll<HTMLButtonElement>('[data-act=openPackage]').forEach(b => b.addEventListener('click', () => cmds.run('prj.importPackage')))
+  document.querySelectorAll<HTMLButtonElement>('[data-act=openDemo]').forEach(b => b.addEventListener('click', () => void openDemo()))
   document.querySelectorAll<HTMLButtonElement>('[data-act=addDrawing]').forEach(b => b.addEventListener('click', () => cmds.run('drw.add')))
   $('#layerSearch').addEventListener('input', () => renderLayers())
   $('#filter').addEventListener('input', () => renderDrawings())
@@ -6323,7 +6351,7 @@ function buildShell(cmds: Commands): HTMLElement {
       'main',
       { id: 'view' },
       h('div', { id: 'cad' }),
-      h('div', { id: 'viewEmpty' }, h('div', null, icon('drawing', 'ico xl'), h('b', { dataset: { i18n: 'view.emptyTitle' } }), h('p', { dataset: { i18n: 'view.emptyText' } }), h('div', { class: 'row center' }, h('button', { class: 'btn primary', dataset: { act: 'addDrawing' } }, icon('addDrawing', 'ico sm white'), L('cmd.addDrawing')), h('button', { class: 'btn', dataset: { act: 'openPackage' } }, L('pkg.cmd.import'))))),
+      h('div', { id: 'viewEmpty' }, h('div', null, icon('drawing', 'ico xl'), h('b', { dataset: { i18n: 'view.emptyTitle' } }), h('p', { dataset: { i18n: 'view.emptyText' } }), h('div', { class: 'row center' }, h('button', { class: 'btn primary', dataset: { act: 'addDrawing' } }, icon('addDrawing', 'ico sm white'), L('cmd.addDrawing')), h('button', { class: 'btn', dataset: { act: 'openPackage' } }, L('pkg.cmd.import')), h('button', { class: 'btn', dataset: { act: 'openDemo', i18nTip: 'demo.open.tip' } }, L('demo.open'))))),
       h(
         'div',
         { id: 'viewTools', role: 'toolbar', hidden: true },

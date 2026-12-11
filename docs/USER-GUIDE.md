@@ -32,6 +32,8 @@ QuantLibre runs entirely in your browser. There is no server to install, no regi
 - The only thing the application may download is **font files**, from a font repository URL (by default an open public repository, or your own server). Only fonts are requested; drawings are never sent. You can also switch to "only fonts in this browser" and work fully offline (see [Fonts](#fonts-panel)).
 - Because storage belongs to one browser profile, moving a project to another computer or browser needs a [project package](#project-package-quantlibre).
 
+**Demo project.** To try QuantLibre without drawings of your own, press **Open the demo project** on the empty drawing area. It loads a made-up two-storey office building: two floor plans with about 340 measurements in group folders (slabs and columns, walls, doors and windows, floor finishes and ceilings, sanitary ware, furniture), zones by floor, room and use, variables, group and workbook formulas and a priced workbook. It opens like a [project package](#project-package-quantlibre) and is stored in this browser like any other project; you can change it freely. Opening it again replaces it with the original (QuantLibre asks first).
+
 **Languages.** The interface is available in English (default), Spanish and Russian. Switch the language at any time from the top bar; the open drawing stays open. Your choice is remembered in the browser.
 
 **Supported browsers.** Modern browsers with WebGL and WebAssembly (tested in Chromium).

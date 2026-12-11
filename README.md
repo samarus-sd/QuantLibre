@@ -7,6 +7,8 @@ QuantLibre runs entirely in the browser: drawings are parsed and rendered locall
 
 > **Status:** early development (`0.x`). Data formats may still change.
 
+To look around without drawings of your own, open the app and press **Open the demo project**: a made-up office building with its measurements and a priced workbook.
+
 ## Features
 
 - **Drawings** — DWG (R14–2018, via LibreDWG) and DXF; model space and paper layouts; external references (nested ones too) resolved from files you add; hierarchical drawing tree with folders and short names; duplicate detection by SHA-256.
