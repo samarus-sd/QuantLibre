@@ -119,6 +119,20 @@ function cspFromVercel(assetsUrl: string | undefined): Plugin {
   }
 }
 
+/**
+ * Visit statistics of the deployed app (Vercel Web Analytics: no cookies, no stored IP addresses, page views only).
+ * The script is served by Vercel from the app's own origin, so the strict Content-Security-Policy needs no change.
+ * It is added only to builds made on Vercel (`VERCEL=1`): local builds and the dev server send nothing.
+ */
+function vercelAnalytics(onVercel: boolean): Plugin {
+  return {
+    name: 'quantlibre-analytics',
+    apply: 'build',
+    transformIndexHtml: () =>
+      onVercel ?[{ tag: 'script', attrs: { defer: true, src: '/_vercel/insights/script.js' }, injectTo: 'head' }] : []
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'VITE_')
   return {
@@ -127,7 +141,8 @@ export default defineConfig(({ mode }) => {
       vercelHeaders(),
       viteStaticCopy({ targets: [...WORKERS.map(src => ({ src, dest: 'workers' })), ...PDFJS] }),
       pdfWorkerFromApp(),
-      cspFromVercel(env.VITE_QL_ASSETS_URL)
+      cspFromVercel(env.VITE_QL_ASSETS_URL),
+      vercelAnalytics(loadEnv(mode, '.', 'VERCEL').VERCEL === '1')
     ],
     // not pre-bundled in development, so that `pdfWorkerFromApp` sees its files there too
     optimizeDeps: { exclude: ['@mlightcad/cad-pdf-plugin'] },

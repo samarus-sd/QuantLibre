@@ -40,8 +40,9 @@ npm run dev          # http://127.0.0.1:5180
 
 ## Privacy
 
-- Drawings and projects never leave the browser. The only network requests are the application files and, unless disabled, font files from the font repository.
-- No analytics, no cookies, no third-party scripts.
+- Drawings and projects never leave the browser. The only network requests are the application files, font files from the font repository (unless disabled) and, in the hosted version, the visit statistics.
+- The hosted version counts visits with Vercel Web Analytics: no cookies, no stored IP addresses, nothing about drawings or projects — only the page address, the referring site, the browser, the operating system and the country. Local and self-hosted builds do not include it.
+- No cookies, no scripts from other sites.
 - Clearing the site data in the browser deletes the projects: use project packages as backups.
 
 ## License
