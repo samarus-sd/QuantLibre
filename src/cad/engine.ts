@@ -123,10 +123,13 @@ export interface CadLayer {
   xref?: string
 }
 
-export type PointResult = { kind: 'point'; p: Pt } | { kind: 'done' } | { kind: 'cancel' }
+/** `typed`: typed in the coordinate box (exact, no snap); `tol`: how far it may be from a point it repeats. */
+export type PointResult = { kind: 'point'; p: Pt; typed?: boolean; tol?: number } | { kind: 'done' } | { kind: 'cancel' }
 
 export interface GetPointOptions {
   prompt: string
+  /** The point typed relative coordinates (`@dx,dy`, `@distance<angle`) count from: the last point of the figure. */
+  ref?: Pt
   /** Called on cursor move with the (snapped) world point — for rubber-band previews. */
   onMove?: (p: Pt) => void
   /** Enter / right-click finishes with `{kind:'done'}` instead of cancel. */
@@ -317,6 +320,16 @@ export interface CadEngine {
   /** Interactive point input with object snaps. */
   getPoint(opts: GetPointOptions): Promise<PointResult>
   cancelInput(): void
+  /**
+   * Text typed into the coordinate box (in the units of `setInputUnits`): the point in drawing units to put back in
+   * the box, or null when it cannot be read. The prompt then returns it with `typed: true`.
+   */
+  resolveTypedPoint?(x: string, y: string, yTyped: boolean): Pt | null
+  /**
+   * Units of the coordinate box: `perUnit` at a world point (asked at `GetPointOptions.ref`, else under the cursor)
+   * and `format` (a decimal comma makes `;` the only X/Y separator).
+   */
+  setInputUnits?(u: { perUnit: (at?: Pt) => number; format: (v: number) => string }): void
 
   /** Object under a world point: the most specific one, resolved through nested blocks. */
   pickAt(p: Pt, opts?: PickOptions): PickedObject | null

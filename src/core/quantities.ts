@@ -3,7 +3,7 @@
 // all its multipliers, the totals of the groups that count (accepted measurements), group formulas and the
 // workbook — computed once, with stable ids. Language-neutral: kinds and units as codes, names as typed.
 import { statusName, statusOf } from './lineStatus'
-import { type GroupKind, isCounted, isPending, type Project } from './model'
+import { GROUP_KIND_LIST, type GroupKind, isCounted, isPending, type Project } from './model'
 import { factorOf } from './multiplier'
 import { DERIVED_KINDS, type DerivedKind } from './derived'
 import { Calc, groupUnit, rowTree } from './workbook'
@@ -162,4 +162,22 @@ export function quantitiesDoc(p: Project, generator: string, now = new Date()): 
 
 export function quantitiesJson(p: Project, generator: string): string {
   return JSON.stringify(quantitiesDoc(p, generator), null, 1)
+}
+
+/**
+ * Totals of a folder of groups, one per unit (kind), in the order of `GROUP_KIND_LIST`: the groups in it and
+ * in its sub-folders added up. A folder of one kind has one total; areas and lengths are never added together.
+ */
+export function folderKindTotals(
+  groups: readonly { id: string; kind: GroupKind }[],
+  totals: ReadonlyMap<string, number>
+): { kind: GroupKind; total: number; groups: number }[] {
+  const by = new Map<GroupKind, { total: number; groups: number }>()
+  for (const g of groups) {
+    const x = by.get(g.kind) ?? { total: 0, groups: 0 }
+    x.total += totals.get(g.id) ?? 0
+    x.groups++
+    by.set(g.kind, x)
+  }
+  return GROUP_KIND_LIST.filter(k => by.has(k)).map(k => ({ kind: k, ...by.get(k)! }))
 }

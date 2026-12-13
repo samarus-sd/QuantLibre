@@ -40,7 +40,7 @@ import {
 } from './model'
 import { type Box, polygonArea, polylineLength } from './geometry'
 import { cutShape, overlapsWithArea, type Shape, shapeArea, unionShapes } from './polygons'
-import { isDim, lineShapes, netAreaRaw, normDim } from './derived'
+import { cutoutsTake, isDim, lineShapes, netAreaRaw, normDim } from './derived'
 import { type Clip, moveClip } from './clipboard'
 import type { Template, TemplateGroup } from './templates'
 import { toProjectUnits } from './units'
@@ -1269,6 +1269,51 @@ export class ProjectStore {
   }
 
   /**
+   * New points of one cut-out of an area (dragged on the drawing), or `null` — that cut-out taken back. The
+   * outline stays as it is (also one taken from an object); the value is the outline less the cut-outs again.
+   * Refused when the cut-outs would take the whole area (`empty`) or leave it in pieces (`split`: a cut
+   * across an area is made with the Cut-out tool, which makes one measurement per piece). One undo step.
+   */
+  editLineCutout(id: string, index: number, points: Pt[] | null): { line: MeasureLine } | { refused: 'empty' | 'split' | 'nothing' | 'degenerate' | 'bad' } {
+    const l = this._p.lines.find(x => x.id === id)
+    const g = l && this.group(l.groupId)
+    if (!l || !g || !isAreaKind(g.kind) || l.method === 'manual' || !l.cutouts?.[index]) return { refused: 'bad' }
+    if (points && (points.length < 3 || !(polygonArea(points) > 0))) return { refused: 'degenerate' }
+    const old = l.cutouts[index]
+    if (points && points.length === old.length && points.every((q, i) => q.x === old[i].x && q.y === old[i].y)) return { line: l }
+    const cuts = l.cutouts.map(c => c.map(q => ({ x: q.x, y: q.y })))
+    if (points) cuts[index] = points.map(q => ({ x: q.x, y: q.y }))
+    else cuts.splice(index, 1)
+    const gross = l.rawValue + (l.cutArea ?? 0)
+    const res = cutoutsTake(l.points, cuts)
+    if ('refused' in res) return res
+    const taken = res.taken
+    // a cut-out moved off the area (or into another cut-out) takes nothing: it would only mark the area as cut
+    if (points) {
+      const rest = cutoutsTake(l.points, cuts.filter((_, k) => k !== index))
+      if ('taken' in rest && taken - rest.taken <= polygonArea(l.points) * 1e-9) return { refused: 'nothing' }
+    }
+    this.apply(t(points ? 'hist.editCutout' : 'hist.removeCutouts', { name: groupName(g), n: 1 }), p => {
+      const x = p.lines.find(y => y.id === id)
+      if (!x) return
+      if (cuts.length) {
+        x.cutouts = cuts
+        x.cutArea = taken
+      } else {
+        delete x.cutouts
+        delete x.cutArea
+      }
+      x.rawValue = Math.max(0, gross - taken)
+      if (x.review) {
+        x.review = 'pending'
+        delete x.reviewReason
+      }
+      rescaleLines(p, y => y.id === id)
+    })
+    return { line: this._p.lines.find(x => x.id === id)! }
+  }
+
+  /**
    * Merge area measurements (or volumes) into one: their union, an overlap counted once. They must be of one
    * group on one sheet, taken on the drawing (not manual), accepted (none waiting for review), with the same
    * multiplier, height, zones and scale region, and touch or overlap so that the union is one piece. The
@@ -1751,6 +1796,35 @@ export class ProjectStore {
         x.metresPerUnit = scale.metresPerUnit
       }
       changed = rescaleLines(p, l => l.drawingId === r.drawingId && l.layoutId === r.layoutId)
+    })
+    return changed
+  }
+
+  /**
+   * New outline of a region (its frame edited on the drawing): the measurements of its sheet are computed
+   * again. A region made from a viewport follows the viewport and is not edited here. Refused when the new
+   * outline would leave measurements in a region that is not to scale. Returns how many values changed.
+   */
+  setScaleRegionPolygon(id: string, polygon: Pt[]): number {
+    const r = this.scaleRegion(id)
+    if (!r) return 0
+    if (r.source === 'viewport') throw new Error(t('err.regionFollowsViewport'))
+    if (polygon.length < 3 || !(Math.abs(polygonArea(polygon)) > 0)) throw new Error(t('err.regionEmpty'))
+    if (polygon.length === r.polygon.length && polygon.every((q, i) => q.x === r.polygon[i].x && q.y === r.polygon[i].y)) return 0
+    const mutate = (p: Project) => {
+      const x = p.scaleRegions?.find(y => y.id === id)
+      if (!x) return 0
+      x.polygon = polygon.map(q => ({ x: q.x, y: q.y }))
+      return rescaleLines(p, l => l.drawingId === r.drawingId && l.layoutId === r.layoutId)
+    }
+    // refused when any measurement comes into a not-to-scale region (one already there, say from a file,
+    // leaving it does not make up for another coming in)
+    const before = new Set(linesNotToScale(this._p).map(l => l.id))
+    const into = linesNotToScale(produce(this._p, d => void mutate(d))).filter(l => !before.has(l.id)).length
+    if (into > 0) throw new Error(t('err.frameIntoNotToScale', { n: into }))
+    let changed = 0
+    this.apply(t('hist.scaleRegionFrame', { name: scaleRegionName(r) }), p => {
+      changed = mutate(p)
     })
     return changed
   }

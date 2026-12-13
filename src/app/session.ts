@@ -73,8 +73,10 @@ export interface SessionState {
   tool: string
   /** Zone filter for totals: categoryId → zoneId. */
   zoneFilter: ZoneFilter
-  /** Points of a measurement being dragged on the drawing (not saved yet). */
-  editPoints?: { lineId: string; points: Pt[] }
+  /** Points of a measurement being dragged on the drawing (not saved yet); `cutout` — of that cut-out of it. */
+  editPoints?: { lineId: string; points: Pt[]; cutout?: number }
+  /** The scale region whose frame is edited on the drawing; `points` — while a corner is dragged (not saved yet). */
+  editRegion?: { id: string; points?: Pt[] }
   preview: Preview
   cursor?: Pt
   busy?: string

@@ -87,3 +87,15 @@ export function fmt(v: number, digits = 3): string {
   }
   return f.format(v)
 }
+
+/** Number to edit in a field: the decimal sign of the UI locale, no grouping (1234,5), a plain minus. */
+export function fmtInput(v: number, digits = 3): string {
+  if (!Number.isFinite(v)) return ''
+  const key = `${intlLocale()}|${digits}|input`
+  let f = nf.get(key)
+  if (!f) {
+    f = new Intl.NumberFormat(intlLocale(), { maximumFractionDigits: digits, useGrouping: false })
+    nf.set(key, f)
+  }
+  return f.format(v).replace('−', '-')
+}

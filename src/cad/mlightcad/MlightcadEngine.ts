@@ -7,6 +7,7 @@ import {
   AcApI18n,
   AcApLayerService,
   AcApSettingManager,
+  AcApUcsService,
   AcEdOpenMode,
   AcEdViewMode,
   AcEdPreviewJig,
@@ -84,6 +85,7 @@ import { dropPrefetched, prefetchParse, registerDwgParser, setParsedListener, ty
 import { cacheInfo, clearParsed } from './parseCache'
 import { drawingDigest, paperViewport } from './digest'
 import type { DrawingDigest } from '../../core/revisions'
+import { parseTypedPoint } from '../../core/typedPoint'
 import { chooseSnap, intersectionsNear, type SnapGeom, type SnapKind, type SnapPoint, snapPointsFrom, snapPointsOf } from '../../core/snap'
 import { bindXref, bindXrefInto, clearXrefDatabases, hasXrefDatabase, listXrefs, readSecondaryDatabase, readXrefDatabase } from './xref'
 import { fontKey, spelledFontMapping } from '../fontNames'
@@ -1454,8 +1456,71 @@ export class MlightcadEngine implements CadEngine {
   }
 
   // ------------------------------------------------------------------ input
+  /** The reference of typed relative coordinates in the current point prompt (world). */
+  private inputRef?: Pt
+  /** The point `resolveTypedPoint` gave in this prompt: the result is `typed` only when it is this one. */
+  private typedAt?: { p: Pt; tol: number }
+
+  private inputUnits?: { perUnit: (at?: Pt) => number; format: (v: number) => string }
+
+  setInputUnits(u: { perUnit: (at?: Pt) => number; format: (v: number) => string }): void {
+    this.inputUnits = u
+  }
+
+  /** The world point under the mouse, as the engine's point prompt sees it (`curMousePos` is already on the canvas). */
+  private cursorWorld(): Pt | undefined {
+    try {
+      const v = this.view
+      const w = v.screenToWorld(v.curMousePos)
+      return Number.isFinite(w.x) && Number.isFinite(w.y) ? { x: w.x, y: w.y } : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Box units per drawing unit: at the figure's last point (typed distances go from it), else under the cursor. */
+  private inputPerUnit(): number {
+    const k = this.inputUnits?.perUnit(this.inputRef ?? this.cursorWorld()) ?? 1
+    return Number.isFinite(k) && k > 0 ? k : 1
+  }
+
+  /** The box writes a decimal comma: then only `;` separates X from Y. */
+  private inputDecimalComma(): boolean {
+    return !!this.inputUnits && this.inputUnits.format(1.5).includes(',')
+  }
+
+  /**
+   * The box shows the units of `setInputUnits` instead of drawing units in the drawing's format (maybe feet and
+   * inches): the engine fills it through its input manager's `formatNumber(v, 'point')`, wrapped here once.
+   */
+  private wrapInputFormat(): void {
+    const im = this.view.editor.inputManager as unknown as { formatNumber(v: number, type: string): string; qlUnits?: boolean }
+    if (!this.inputUnits || im.qlUnits || typeof im.formatNumber !== 'function') return
+    const own = im.formatNumber.bind(im)
+    im.formatNumber = (v: number, type: string) => (type === 'point' && this.inputUnits ? this.inputUnits.format(v * this.inputPerUnit()) : own(v, type))
+    im.qlUnits = true
+  }
+
+  resolveTypedPoint(x: string, y: string, yTyped: boolean): Pt | null {
+    // the box is in the current UCS and in box units: the reference goes there, the result back to drawing units
+    const k = this.inputPerUnit()
+    const ref = this.inputRef && AcApUcsService.wcsToUcs({ x: this.inputRef.x, y: this.inputRef.y, z: 0 })
+    const p = parseTypedPoint(x, y, yTyped, ref && { x: ref.x * k, y: ref.y * k }, { decimalComma: this.inputDecimalComma() })
+    if (!p) {
+      this.typedAt = undefined
+      return null
+    }
+    const u = { x: p.x / k, y: p.y / k }
+    // half of the last of the 3 decimals the box shows
+    this.typedAt = { p: u, tol: 0.0005 / k }
+    return u
+  }
+
   async getPoint(o: GetPointOptions): Promise<PointResult> {
     const editor = this.view.editor
+    this.wrapInputFormat()
+    this.inputRef = o.ref
+    this.typedAt = undefined
     const opt = new AcEdPromptPointOptions(o.prompt)
     opt.allowNone = !!o.allowDone
     if (o.noSnap) opt.disableOSnap = true
@@ -1465,7 +1530,18 @@ export class MlightcadEngine implements CadEngine {
     }
     if (o.onMove) opt.jig = new PointJig(this.view, o.onMove)
     const r = await editor.getPoint(opt)
-    if (r.status === AcEdPromptStatus.OK && r.value) return { kind: 'point', p: { x: r.value.x, y: r.value.y } }
+    // set meanwhile by resolveTypedPoint
+    const typedAt = this.typedAt as { p: Pt; tol: number } | undefined
+    this.typedAt = undefined
+    if (r.status === AcEdPromptStatus.OK && r.value) {
+      const p = { x: r.value.x, y: r.value.y }
+      if (typedAt) {
+        const u = AcApUcsService.wcsToUcs({ x: p.x, y: p.y, z: 0 })
+        const eps = 1e-9 * Math.max(1, Math.abs(typedAt.p.x), Math.abs(typedAt.p.y))
+        if (Math.abs(u.x - typedAt.p.x) <= eps && Math.abs(u.y - typedAt.p.y) <= eps) return { kind: 'point', p, typed: true, tol: typedAt.tol }
+      }
+      return { kind: 'point', p }
+    }
     if (r.status === AcEdPromptStatus.None) return { kind: 'done' }
     return { kind: 'cancel' }
   }

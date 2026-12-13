@@ -30,7 +30,7 @@ import {
 import { drawingTitle, groupName, projectName, scaleRegionName, zoneCategoryName } from '../core/names'
 import { newId } from '../core/ids'
 import { totalsDialog } from './totalsDialog'
-import { editHandles, handleAt, isEditable, minPoints } from '../app/edit'
+import { editHandles, handleAt, handleAtRings, type HandleHit, isEditable, lineRings, minPoints } from '../app/edit'
 import { OpenQueue } from '../app/openQueue'
 import { AUTHOR_MAX, emptyProject, LockedError, matchesZones, NO_ZONE, ProjectStore, RefusedError, type UndoLog, type ZoneFilter } from '../core/project'
 import { isLocked, statusesOf, statusName, statusOf, usesStatuses } from '../core/lineStatus'
@@ -38,13 +38,13 @@ import { factorOf, parseMultiplier, quantityOf } from '../core/multiplier'
 import { ProjectLock } from '../storage/projectLock'
 import { buildTree, folderPathText, type TreeNode, wouldCycle } from '../core/tree'
 import { compareDigests, diffByGeometry, type DrawingDigest, insertsOfXref, LOW_HANDLE_MATCH, nextRevisionLabel, reviewByXref, reviewLines, sheetMap, sheetTolerance, xrefBaseName, xrefChangesIn, type XrefInsert } from '../core/revisions'
-import { fmt, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
+import { fmt, fmtInput, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
 import { CadError, type CadEngine, type CadFont, type ComparisonDisplay, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
 import { Overlay } from '../app/overlay'
 import { type MeasureMode, type RevisionView, Session, type SessionState } from '../app/session'
 import { calibrateTool, checkScaleTool, countSameTool, layerPickTool, manualTool, measureTool, refreshHover, type RegionScaleChoice, scaleRegionTool, type Sheet, targetRegionNext, type ToolContext, ToolManager, zoomWindowTool } from '../app/tools'
 import { mpuText, regionScaleText } from '../app/scaleText'
-import type { ScaleCheck } from '../core/model'
+import type { ScaleCheck, ScaleRegion } from '../core/model'
 import type { SheetFilter } from '../app/session'
 import { regionCheck, regionScaleTrust, sameScale, type ScaleTrust, type SheetScaleStatus, sheetCheck, sheetScaleStatus, totalChanges, type ValueChange, valueChanges } from '../core/scaleCheck'
 import { decimalSeparator, detectLocale, getLocale, intlLocale, isLocale, LOCALES, type MessageKey, onLocaleChange, setLocale, t } from '../i18n'
@@ -81,7 +81,7 @@ import { ErrorLog, type LogArea } from '../app/errorLog'
 import { calcFor } from '../core/workbook'
 import { checkCounts, type CheckIssue, projectChecks } from '../core/checks'
 import { projectXlsx, type ReportKind } from '../core/report'
-import { quantitiesJson } from '../core/quantities'
+import { folderKindTotals, quantitiesJson } from '../core/quantities'
 import { installRibbonFit, ribbonButton, ribbonGroup } from './ribbon'
 import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, rulerTool, setPasteSource, workAreaTool } from '../app/tools'
 import type { XrefFileSource } from '../cad/engine'
@@ -137,7 +137,7 @@ const LINES_DRAG = 'application/x-ql-lines'
 /** Snap modes offered in the UI (perpendicular and tangent work from the last point of a figure). */
 const UI_SNAP_MODES: SnapMode[] = SNAP_MODES
 /** Tools that draw a figure point by point: Enter, a right click and Backspace act on them. */
-const FIGURE_TOOLS = new Set(['measure', 'cutout', 'ruler'])
+const FIGURE_TOOLS = new Set(['measure', 'cutout', 'ruler', 'scale-region'])
 const MODE_LABEL = { points: 'cmd.byPoints', rect: 'cmd.byRect', object: 'cmd.byObject' } as const
 const MODE_TIP = { points: 'cmd.byPoints.tip', rect: 'cmd.byRect.tip', object: 'cmd.byObject.tip' } as const
 /** Room by click: the widest opening closed (m), per viewer. */
@@ -1217,6 +1217,13 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   await engine.init($('#cad'))
   engine.setSnapModes(snapModes)
   engine.setUiLocale?.(LOCALES[getLocale()].cad)
+  /** Metres per drawing unit at a point: of the scale region there, or of the sheet (cursor coordinates, coordinate box). */
+  function metresPerUnitAt(p?: Pt): number {
+    const sh = sheet()
+    if (!sh) return 1
+    return p ? store.scaleFor(sh.drawingId, sh.layoutId, [p]).mpu : store.metresPerUnit(sh.drawingId, sh.layoutId)
+  }
+  engine.setInputUnits?.({ perUnit: metresPerUnitAt, format: v => fmtInput(v) })
   const overlay = new Overlay($('#view'), engine, store, session)
 
   // ------------------------------------------------------------------ lasting messages in the engine's bell
@@ -2229,7 +2236,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
 
   function setMode(m: MeasureMode) {
     session.set({ mode: m })
-    if (tools.activeId === 'measure' || tools.activeId === 'cutout') void tools.start(tools.activeId)
+    if (tools.activeId === 'measure' || tools.activeId === 'cutout' || tools.activeId === 'scale-region') void tools.start(tools.activeId)
     cmds.refresh()
   }
 
@@ -4304,13 +4311,20 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         tools.activeId === 'layer-off' ||
         tools.activeId === 'layer-isolate' ||
         (tools.activeId === 'measure' && (store.group(session.state.activeGroupId)?.kind === 'count' || session.state.mode === 'object'))
-      // text fields of the app keep their keys; the engine's coordinate box (inside #cad) does not
+      // text fields keep their keys; the engine's coordinate box (focused at every prompt) only once typed in
       const el = e.target as HTMLElement
-      const inField = !!el.closest?.('dialog, select, textarea, .menu') || (!!el.closest?.('input') && !el.closest('#cad'))
+      const typedBox = el.closest?.<HTMLElement>('#cad .ml-floating-input.ql-typed')
+      if (typedBox && (e.key === 'Enter' || e.key === ' ') && !e.isComposing && refuseTypedPoint(typedBox)) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
+      const inField = !!el.closest?.('dialog, select, textarea, .menu') || !!typedBox || (!!el.closest?.('input') && !el.closest('#cad'))
       if (FIGURE_TOOLS.has(tools.activeId) && !inField) {
         if (e.key === 'Enter') {
           e.preventDefault()
           e.stopPropagation()
+          if (el.closest?.('#cad .ml-floating-input')) keyedJustNow = true
           tools.finish()
           return
         }
@@ -4357,6 +4371,70 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     $('#cad').classList.remove('panning')
   })
   const cadEl = $('#cad')
+  // the engine's coordinate boxes next to the cursor: shown only while the pointer is over the drawing (a tool
+  // started from the ribbon would show them at a stale place), and named in the UI language for screen readers
+  cadEl.addEventListener('pointerenter', () => $('#view').classList.add('ptr-in'))
+  // a box is shown once the mouse has moved over the drawing since it appeared: the engine places it then
+  // (before, it is wherever the engine left it — at 0, 0 for a tool started from the keyboard)
+  cadEl.addEventListener(
+    'pointermove',
+    () => {
+      $('#view').classList.add('ptr-in')
+      for (const box of cadEl.querySelectorAll('.ml-floating-input:not(.ql-placed)')) box.classList.add('ql-placed')
+    },
+    { passive: true }
+  )
+  cadEl.addEventListener('pointerleave', () => $('#view').classList.remove('ptr-in'))
+  // a typed-in box keeps Enter and Backspace; an emptied field counts as untouched (an untouched Y shows the cursor)
+  cadEl.addEventListener('input', e => {
+    const el = e.target as HTMLInputElement
+    const box = el.closest?.('.ml-floating-input')
+    if (!box) return
+    el.classList.toggle('ql-typed', el.value.trim() !== '')
+    box.classList.toggle('ql-typed', !!box.querySelector('input.ql-typed'))
+  })
+  // after Enter in a placed box the next one comes at the same place with no mouse move: placed at once, or it
+  // stays hidden and cannot take the focus
+  let placedAt = ''
+  let keyedJustNow = false
+  const at = (box: HTMLElement) => `${box.style.left},${box.style.top}`
+  cadEl.addEventListener('pointermove', () => (keyedJustNow = false), { passive: true })
+  /**
+   * Enter or Space in a typed-in box: the engine reads only plain numbers, so the text is read here and put back
+   * as numbers. True when it cannot be read (the box is marked, the user told).
+   */
+  function refuseTypedPoint(box: HTMLElement): boolean {
+    const [xi, yi] = box.querySelectorAll('input')
+    if (!xi || !yi || !engine.resolveTypedPoint) return false
+    const p = engine.resolveTypedPoint(xi.value, yi.value, yi.classList.contains('ql-typed'))
+    if (!p) {
+      xi.classList.add('invalid')
+      status(t('engine.inputBad'), 'warn')
+      return true
+    }
+    for (const [el, v] of [[xi, p.x], [yi, p.y]] as const) {
+      el.value = String(v)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    keyedJustNow = true
+    return false
+  }
+  new MutationObserver(records => {
+    for (const r of records)
+      for (const n of r.removedNodes)
+        if (n instanceof HTMLElement && n.matches('.ml-floating-input.ql-placed')) placedAt = at(n)
+    for (const box of cadEl.querySelectorAll<HTMLElement>('.ml-floating-input')) {
+      if (keyedJustNow && !box.classList.contains('ql-placed') && at(box) === placedAt) {
+        box.classList.add('ql-placed')
+        keyedJustNow = false
+      }
+      const inputs = box.querySelectorAll('input')
+      const names = inputs.length > 1 ? [t('engine.inputX'), t('engine.inputY')] : [t('engine.inputValue')]
+      inputs.forEach((el, k) => {
+        if (names[k] && el.getAttribute('aria-label') !== names[k]) el.setAttribute('aria-label', names[k])
+      })
+    }
+  }).observe(cadEl, { childList: true, subtree: true })
   // Capture phase on the container: the engine's canvas never sees these events, so a pan
   // gesture does not add a measurement point.
   const swallow = (e: Event) => {
@@ -4404,25 +4482,48 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   // The selected measurement shows handles: drag a point to move it (with object snap), drag the middle of
   // a segment to insert a point, right click a point to delete it. Esc cancels a drag.
   const overlayCanvas = () => $('#view').querySelector<HTMLCanvasElement>('canvas.overlay')!
-  let vdrag: { lineId: string; index: number; points: Pt[]; moved: boolean } | undefined
+  // What is dragged: a point of a measurement's outline (`ring` -1), of one of its cut-outs (`ring` k), or
+  // of the frame of the scale region being edited.
+  type DragWhat = { type: 'line'; lineId: string; ring: number } | { type: 'region'; id: string }
+  let vdrag: { what: DragWhat; index: number; points: Pt[]; moved: boolean } | undefined
   let swallowClick = false
   const viewPt = (e: MouseEvent): Pt => {
     const r = overlayCanvas().getBoundingClientRect()
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
+  const canEditOnDrawing = () => tools.activeId === 'idle' && !session.state.viewingRevisionId && !store.readOnly && engine.isOpen
   function editTarget(): { l: MeasureLine; kind: GroupKind } | undefined {
     const s = session.state
-    if (tools.activeId !== 'idle' || s.viewingRevisionId || store.readOnly || s.selectedLineIds.length !== 1 || !engine.isOpen) return undefined
+    if (!canEditOnDrawing() || s.editRegion || s.selectedLineIds.length !== 1) return undefined
     const l = store.project.lines.find(x => x.id === s.selectedLineIds[0])
     const g = l && store.group(l.groupId)
     if (!l || !g || l.drawingId !== s.drawingId || l.layoutId !== s.layoutId || !isEditable(l)) return undefined
     return { l, kind: g.kind }
   }
-  function handleUnder(e: MouseEvent) {
+  /** The scale region whose frame is edited, when it is on the sheet shown. */
+  function regionTarget(): ScaleRegion | undefined {
+    const s = session.state
+    const r = s.editRegion && canEditOnDrawing() ? store.scaleRegion(s.editRegion.id) : undefined
+    return r && r.drawingId === s.drawingId && r.layoutId === s.layoutId && r.source !== 'viewport' ? r : undefined
+  }
+  /** The points of an outline: the measurement's, one of its cut-outs, or the region frame. */
+  function ringPoints(what: DragWhat): Pt[] | undefined {
+    if (what.type === 'region') return store.scaleRegion(what.id)?.polygon
+    const l = store.project.lines.find(x => x.id === what.lineId)
+    return what.ring < 0 ? l?.points : l?.cutouts?.[what.ring]
+  }
+  function handleUnder(e: MouseEvent): { what: DragWhat; hit: HandleHit; min: number } | undefined {
+    const toS = (p: Pt) => engine.worldToScreen(p)
+    const r = regionTarget()
+    if (r) {
+      const hit = handleAt(editHandles(r.polygon, 'area'), viewPt(e), toS)
+      return hit ? { what: { type: 'region', id: r.id }, hit, min: 3 } : undefined
+    }
     const tg = editTarget()
     if (!tg) return undefined
-    const hit = handleAt(editHandles(tg.l.points, tg.kind), viewPt(e), p => engine.worldToScreen(p))
-    return hit ? { ...tg, hit } : undefined
+    const found = handleAtRings(lineRings(tg.l, tg.kind), viewPt(e), toS)
+    if (!found) return undefined
+    return { what: { type: 'line', lineId: tg.l.id, ring: found.ring }, hit: found.hit, min: found.ring < 0 ? minPoints(tg.kind) : 3 }
   }
   /** A point edit the store refused: say why when it is a part of the sheet that is not to scale. */
   function refusedEdit(lineId: string, points: Pt[]) {
@@ -4431,26 +4532,82 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const sc = store.scaleFor(l.drawingId, l.layoutId, points)
     if (sc.notToScale) status(t('edit.notToScale', { name: scaleRegionName(sc.region!) }), 'warn')
   }
-
-  function endDrag(commit: boolean) {
-    const d = vdrag
-    vdrag = undefined
-    session.set({ editPoints: undefined })
-    session.setPreview({ snap: undefined, cursor: undefined })
-    if (!d || !commit || !d.moved) return
-    const before = store.project.lines.find(x => x.id === d.lineId)
-    const l = store.editLinePoints(d.lineId, d.points)
-    if (!l) return refusedEdit(d.lineId, d.points)
+  /** New points of an outline (dragged, or with a point deleted), saved as one undo step. */
+  async function commitPoints(what: DragWhat, points: Pt[]) {
+    if (what.type === 'region') {
+      const r = store.scaleRegion(what.id)
+      if (!r) return
+      const n = await changeScale(t('dlg.scaleChange.regionFrame', { name: scaleRegionName(r) }), () => store.setScaleRegionPolygon(what.id, points))
+      if (n !== undefined) status(t('status.regionFrame', { name: scaleRegionName(r), n }), 'info', undoAction())
+      return
+    }
+    if (what.ring >= 0) {
+      const res = store.editLineCutout(what.lineId, what.ring, points)
+      if ('refused' in res) {
+        const msg = ({ split: 'edit.cutoutSplits', empty: 'edit.cutoutEmpty', nothing: 'edit.cutoutNothing', degenerate: 'edit.cutoutDegenerate', bad: undefined } as const)[res.refused]
+        if (msg) status(t(msg), 'warn')
+        return
+      }
+      const g = store.group(res.line.groupId)!
+      status(t('edit.cutoutChanged', { value: fmt(res.line.value, 3), unit: t(`unit.${g.kind}`) }), 'info', undoAction())
+      return
+    }
+    const before = store.project.lines.find(x => x.id === what.lineId)
+    const l = store.editLinePoints(what.lineId, points)
+    if (!l) return refusedEdit(what.lineId, points)
     const g = store.group(l.groupId)!
     status(t(before?.method === 'object' ? 'edit.changedObject' : 'edit.changed', { value: fmt(l.value, 3), unit: t(`unit.${g.kind}`) }), 'info', undoAction())
     if (isAreaKind(g.kind) && isSelfIntersecting(l.points)) status(t('tool.selfIntersect'), 'warn')
   }
+  /** Show the points being dragged (not saved yet). */
+  function showDrag(d: NonNullable<typeof vdrag>) {
+    if (d.what.type === 'region') session.set({ editRegion: { id: d.what.id, points: [...d.points] } })
+    else session.set({ editPoints: { lineId: d.what.lineId, points: [...d.points], ...(d.what.ring >= 0 ? { cutout: d.what.ring } : {}) } })
+  }
+
+  function endDrag(commit: boolean) {
+    const d = vdrag
+    vdrag = undefined
+    const er = session.state.editRegion
+    session.set({ editPoints: undefined, ...(er ? { editRegion: { id: er.id } } : {}) })
+    session.setPreview({ snap: undefined, cursor: undefined })
+    if (!d || !commit || !d.moved) return
+    void commitPoints(d.what, d.points)
+  }
+  /** Start editing the frame of a scale region on the drawing (its sheet must be shown). */
+  async function editRegionFrame(id: string) {
+    // the tool must be idle first: editing ends as soon as a tool runs
+    await tools.stop()
+    session.set({ editRegion: { id }, selectedLineIds: [] })
+    const r = store.scaleRegion(id)
+    if (r) status(t('status.regionFrameHint', { name: scaleRegionName(r) }))
+  }
+  function endRegionEdit() {
+    if (vdrag?.what.type === 'region') endDrag(false)
+    if (session.state.editRegion) session.set({ editRegion: undefined })
+  }
+  // the frame is edited only while nothing else happens on its sheet
+  session.subscribe(s => {
+    if (!s.editRegion || vdrag) return
+    const r = store.scaleRegion(s.editRegion.id)
+    if (!r || s.tool !== 'idle' || s.viewingRevisionId || r.drawingId !== s.drawingId || r.layoutId !== s.layoutId) session.set({ editRegion: undefined })
+  })
   cadEl.addEventListener(
     'pointerdown',
     e => {
       if (spaceDown || e.button !== 0) return
       const u = handleUnder(e)
-      if (!u) return
+      if (!u) {
+        // a click beside the frame being edited ends the editing
+        if (session.state.editRegion && regionTarget()) {
+          swallow(e)
+          swallowClick = true
+          endRegionEdit()
+        }
+        return
+      }
+      const src = ringPoints(u.what)
+      if (!src) return
       swallow(e)
       swallowClick = true
       try {
@@ -4458,11 +4615,11 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       } catch {
         /* synthetic pointer */
       }
-      const points = u.l.points.map(q => ({ ...q }))
+      const points = src.map(q => ({ ...q }))
       const index = u.hit.kind === 'vertex' ? u.hit.index : u.hit.after + 1
       if (u.hit.kind === 'mid') points.splice(index, 0, { ...u.hit.p })
-      vdrag = { lineId: u.l.id, index, points, moved: u.hit.kind === 'mid' }
-      session.set({ editPoints: { lineId: u.l.id, points: [...points] } })
+      vdrag = { what: u.what, index, points, moved: u.hit.kind === 'mid' }
+      showDrag(vdrag)
     },
     true
   )
@@ -4479,7 +4636,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       const snap = session.state.snapOn ? engine.snapAt(w, ctx.snapModes()) : null
       vdrag.points[vdrag.index] = snap?.p ?? w
       vdrag.moved = true
-      session.set({ editPoints: { lineId: vdrag.lineId, points: [...vdrag.points] } })
+      showDrag(vdrag)
       session.setPreview({ snap: snap ?? undefined })
     },
     true
@@ -4499,11 +4656,12 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   window.addEventListener(
     'keydown',
     e => {
-      if (vdrag && e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        endDrag(false)
-      }
+      // Esc cancels a drag before anything else sees it; ending the frame editing is an ordinary key
+      // (below), so a dialog, a menu or a text field keeps its own Esc
+      if (e.key !== 'Escape' || !vdrag) return
+      e.preventDefault()
+      e.stopPropagation()
+      endDrag(false)
     },
     true
   )
@@ -4555,23 +4713,27 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     e => {
       if (FIGURE_TOOLS.has(tools.activeId)) return swallow(e)
       const u = handleUnder(e)
-      if (!u || u.hit.kind !== 'vertex') return
+      if (!u) return
       swallow(e)
-      const i = u.hit.index
-      const canDelete = u.l.points.length > minPoints(u.kind)
-      openMenu({ x: e.clientX, y: e.clientY }, [
-        {
-          label: t('edit.deletePoint'),
-          icon: 'trash',
-          disabled: !canDelete,
+      const what = u.what
+      const src = ringPoints(what) ?? []
+      const items: MenuEntry[] = []
+      if (u.hit.kind === 'vertex') {
+        const i = u.hit.index
+        items.push({ label: t('edit.deletePoint'), icon: 'trash', disabled: src.length <= u.min, run: () => void commitPoints(what, src.filter((_, j) => j !== i)) })
+      }
+      // a cut-out can be taken back on its own
+      if (what.type === 'line' && what.ring >= 0)
+        items.push({
+          label: t('edit.removeCutout'),
+          icon: 'cutout',
           run: () => {
-            const pts = u.l.points.filter((_, j) => j !== i)
-            const l = store.editLinePoints(u.l.id, pts)
-            if (l) status(t('edit.changed', { value: fmt(l.value, 3), unit: t(`unit.${u.kind}`) }), 'info', undoAction())
-            else refusedEdit(u.l.id, pts)
+            const res = store.editLineCutout(what.lineId, what.ring, null)
+            if ('line' in res) status(t('edit.cutoutRemoved', { value: fmt(res.line.value, 3), unit: t(`unit.${store.group(res.line.groupId)!.kind}`) }), 'info', undoAction())
           }
-        }
-      ])
+        })
+      if (what.type === 'region') items.push({ label: t('edit.regionDone'), icon: 'check', run: () => endRegionEdit() })
+      if (items.length) openMenu({ x: e.clientX, y: e.clientY }, items)
     },
     true
   )
@@ -4633,6 +4795,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (k === 'Enter' && (FIGURE_TOOLS.has(tools.activeId) || tools.activeId === 'manual')) return tools.finish()
     if (k === 'Escape') {
       if (tools.activeId !== 'idle') return void tools.stop()
+      if (session.state.editRegion) return endRegionEdit()
       if (layersOpen) return setLayersOpen(false)
       if (navMode === 'pan') return setNav('select')
       return
@@ -4658,7 +4821,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   let lastKey = ''
   const scheduleRender = (force = false) => {
     const s = session.state
-    const key = [s.drawingId, s.layoutId, s.activeGroupId, s.activeGroupFolderId, s.drawingFolderId, (s.multiGroupIds ?? []).join(','), s.lineFilter, (s.statusFilter ?? []).join(','), s.overlayRevision, JSON.stringify(s.sheetFilter ?? null), s.viewingRevisionId, s.showChanges, s.selectedLineIds.join(','), s.mode, s.tool, JSON.stringify(s.zoneFilter), s.preview.points.length > 0, s.snapOn, s.ortho, s.polar, s.polarStep, !!s.workArea, !!s.overlaps, s.monochrome, s.countExact].join('|')
+    const key = [s.drawingId, s.layoutId, s.activeGroupId, s.activeGroupFolderId, s.drawingFolderId, (s.multiGroupIds ?? []).join(','), s.lineFilter, (s.statusFilter ?? []).join(','), s.overlayRevision, JSON.stringify(s.sheetFilter ?? null), s.viewingRevisionId, s.showChanges, s.selectedLineIds.join(','), s.mode, s.tool, JSON.stringify(s.zoneFilter), s.preview.points.length > 0, s.snapOn, s.ortho, s.polar, s.polarStep, !!s.workArea, !!s.overlaps, s.monochrome, s.countExact, s.editRegion?.id].join('|')
     if (!force && key === lastKey) return
     lastKey = key
     if (renderQueued) return
@@ -4773,6 +4936,35 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       return
     }
     bar.hidden = false
+    // a scale region: its outline by points, as a rectangle or from a closed object — no group needed
+    if (s.tool === 'scale-region') {
+      replace(
+        bar,
+        h('span', { class: 'badge regionbadge' }, icon('scaleRegion', 'ico xs'), t('cmd.scaleRegion')),
+        h(
+          'span',
+          { class: 'seg' },
+          ...(['points', 'rect', 'object'] as const).map(m =>
+            h('button', { class: 'btn small' + (s.mode === m ? ' active' : ''), dataset: { tip: t(MODE_TIP[m]) }, onclick: () => setMode(m) }, t(MODE_LABEL[m]))
+          )
+        ),
+        s.preview.points.length ? h('button', { class: 'btn small', onclick: () => tools.undoPoint() }, icon('undo', 'ico xs'), t('cmd.undoPoint')) : null,
+        s.mode === 'points' ? h('button', { class: 'btn small primary', onclick: () => tools.finish() }, t('cmd.finish')) : null,
+        h('button', { class: 'btn small', onclick: () => void tools.stop() }, t('cmd.stop'))
+      )
+      return
+    }
+    // the frame of a scale region is edited: what to do and how to finish
+    const er = s.editRegion && store.scaleRegion(s.editRegion.id)
+    if (er) {
+      replace(
+        bar,
+        h('span', { class: 'badge regionbadge' }, icon('scaleRegion', 'ico xs'), scaleRegionName(er)),
+        h('span', { class: 'muted mbhint' }, t('edit.regionHint')),
+        h('button', { class: 'btn small primary', onclick: () => endRegionEdit() }, t('edit.regionDone'))
+      )
+      return
+    }
     if (!g) {
       replace(
         bar,
@@ -5177,12 +5369,26 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         }
         const f = node.folder!
         const n = countItems(node)
+        // the total of the folder (with its sub-folders), one per unit: areas and lengths are not added up
+        const kinds = folderKindTotals(store.groupsInFolder(f.id), totals)
+        const kindText = (x: (typeof kinds)[number]) => `${fmt(x.total, x.kind === 'count' ? 0 : 2)} ${t(`unit.${x.kind}`)}`
+        // the row shows what is measured; units with nothing yet stay in the tooltip
+        const shown = kinds.filter(x => x.total !== 0)
         return {
           key: `f:${f.id}`,
           depth,
           label: f.name,
           icon: icon(collapsed.group.has(f.id) ? 'folder' : 'folderOpen', 'ico sm'),
-          extra: [h('span', { class: 'badge muted', dataset: { tip: t('groups.inFolder', { n }) } }, n)],
+          extra: [
+            shown.length
+              ? h(
+                  'span',
+                  { class: 'total foldertotal', dataset: { tip: [t('groups.folderTotal.tip'), ...kinds.map(x => t('groups.folderTotal.kind', { kind: t(`kind.${x.kind}`), n: x.groups, total: kindText(x) }))].join('\n') } },
+                  shown.map(kindText).join(' · ')
+                )
+              : null,
+            h('span', { class: 'badge muted', dataset: { tip: t('groups.inFolder', { n }) } }, n)
+          ],
           expandable: true,
           expanded: !collapsed.group.has(f.id),
           selected: multi ? treeSel.group.has(`f:${f.id}`) : !s.activeGroupId && s.activeGroupFolderId === f.id,
@@ -6018,7 +6224,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       if (l.method === 'manual' && !s.viewingRevisionId && !store.readOnly) children.push(h('p', null, h('button', { type: 'button', class: 'btn small', onclick: () => void editManual(l) }, icon('manual', 'ico sm'), t('cmd.editManual'))))
       if (l.cutouts?.length && !s.viewingRevisionId && !store.readOnly) children.push(h('p', null, h('button', { type: 'button', class: 'btn small', onclick: () => cmds.run('ln.removeCutouts') }, icon('undo', 'ico sm'), t('cmd.removeCutouts'))))
       children.push(statusEditor([l]), multiplierEditor([l]), excludedEditor([l]), dimsEditor([l]), lineZonesEditor([l]), note)
-      if (isEditable(l) && !s.viewingRevisionId) children.push(h('p', { class: 'muted small' }, t(g.kind === 'count' ? 'edit.hintCount' : 'edit.hint')))
+      if (isEditable(l) && !s.viewingRevisionId) {
+        children.push(h('p', { class: 'muted small' }, t(g.kind === 'count' ? 'edit.hintCount' : 'edit.hint')))
+        if (l.cutouts?.length) children.push(h('p', { class: 'muted small' }, t('edit.hintCutouts')))
+      }
     } else if (s.selectedLineIds.length > 1) {
       const ids = new Set(s.selectedLineIds)
       const sel = p.lines.filter(x => ids.has(x.id))
@@ -6530,6 +6739,13 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
               pop.close()
               void changeRegionScale(r.id)
             }),
+            // a viewport region follows its viewport: its frame is not edited by hand
+            r.source === 'viewport' || store.readOnly
+              ? null
+              : btn('move', t('scaleRegion.editFrame'), () => {
+                  pop.close()
+                  void editRegionFrame(r.id)
+                }),
             btn('rename', t('cmd.rename'), async () => {
               pop.close()
               const v = await askText(t('cmd.rename'), t('scaleRegion.name'), scaleRegionName(r))
@@ -6637,7 +6853,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const c = session.state.cursor
     const sh = sheet()
     if (!c || !sh) return void ($('#sCoord').textContent = '')
-    const m = store.metresPerUnit(sh.drawingId, sh.layoutId)
+    const m = metresPerUnitAt(c)
     $('#sCoord').textContent = t('status.cursor', { x: fmt(c.x * m, 3), y: fmt(c.y * m, 3) })
     renderCursorScale()
   }

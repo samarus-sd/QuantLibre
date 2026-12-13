@@ -58,3 +58,45 @@ export function handleAt(h: EditHandles, screen: Pt, toScreen: (p: Pt) => Pt, to
 export function isEditable(l: MeasureLine): boolean {
   return l.method !== 'manual' && l.points.length > 0
 }
+
+/** The handles of one outline of what is edited: a measurement (-1), one of its cut-outs (0, 1, ...), a region frame. */
+export interface RingHandles {
+  ring: number
+  h: EditHandles
+}
+
+/**
+ * The handle under a screen point among several outlines: a point of any outline before the middle of a
+ * segment (a corner of a cut-out on the edge of an area is still a corner), the nearest within `tolPx`.
+ */
+export function handleAtRings(rings: readonly RingHandles[], screen: Pt, toScreen: (p: Pt) => Pt, tolPx = 8): { ring: number; hit: HandleHit } | null {
+  let best: { ring: number; hit: HandleHit } | null = null
+  let bestD = tolPx
+  for (const r of rings)
+    r.h.vertices.forEach((v, index) => {
+      const s = toScreen(v)
+      const d = Math.hypot(s.x - screen.x, s.y - screen.y)
+      if (d <= bestD) {
+        bestD = d
+        best = { ring: r.ring, hit: { kind: 'vertex', index } }
+      }
+    })
+  if (best) return best
+  for (const r of rings)
+    for (const m of r.h.mids) {
+      const s = toScreen(m.p)
+      const d = Math.hypot(s.x - screen.x, s.y - screen.y)
+      if (d <= bestD) {
+        bestD = d
+        best = { ring: r.ring, hit: { kind: 'mid', after: m.after, p: m.p } }
+      }
+    }
+  return best
+}
+
+/** The outlines of a measurement whose points can be dragged: its own, then each cut-out of an area. */
+export function lineRings(l: Pick<MeasureLine, 'points' | 'cutouts'>, kind: GroupKind): RingHandles[] {
+  const rings: RingHandles[] = [{ ring: -1, h: editHandles(l.points, kind) }]
+  if (isAreaKind(kind)) (l.cutouts ?? []).forEach((c, k) => rings.push({ ring: k, h: editHandles(c, 'area') }))
+  return rings
+}

@@ -244,15 +244,17 @@ function snappingCursor(ctx: ToolContext, base?: Pt) {
 /**
  * Ask for a point and apply the snap (the engine itself does not snap), ortho and polar from `base`. With
  * `inArea` (points of a measurement) a point outside the working area is refused and asked again; scale
- * points, scale regions and base points may lie anywhere (a scale bar in the title block).
+ * points, scale regions and base points may lie anywhere (a scale bar in the title block). A point typed in the
+ * coordinate box is exact: no snap, ortho or polar. `ref`: the point typed relative coordinates count from (the
+ * last point; `base` by default).
  */
-async function getSnappedPoint(ctx: ToolContext, prompt: string, allowDone: boolean, base?: Pt, inArea = false): Promise<PointResult> {
+async function getSnappedPoint(ctx: ToolContext, prompt: string, allowDone: boolean, base?: Pt, inArea = false, ref = base): Promise<PointResult> {
   for (;;) {
-    const r = await ctx.engine.getPoint({ prompt, allowDone, noSnap: true, onMove: snappingCursor(ctx, base) })
+    const r = await ctx.engine.getPoint({ prompt, allowDone, noSnap: true, onMove: snappingCursor(ctx, base), ref })
     if (r.kind !== 'point') return r
-    const p = resolvePoint(ctx, r.p, base).p
+    const p = r.typed ? r.p : resolvePoint(ctx, r.p, base).p
     ctx.session.setPreview({ guide: undefined })
-    if (!inArea || inWorkArea(ctx, p)) return { kind: 'point', p }
+    if (!inArea || inWorkArea(ctx, p)) return { kind: 'point', p, ...(r.typed ? { typed: true, tol: r.tol } : {}) }
     ctx.status(t('tool.outsideWorkArea'), 'warn')
   }
 }
@@ -368,9 +370,13 @@ async function collectPoints(
     if (r.kind === 'point') {
       // closing click on the first point
       if (o.closed && pts.length >= 3) {
-        const a = ctx.engine.worldToScreen(r.p)
-        const b = ctx.engine.worldToScreen(pts[0])
-        if (Math.hypot(a.x - b.x, a.y - b.y) < 10) break
+        if (r.typed) {
+          if (dist(r.p, pts[0]) <= (r.tol ?? 0)) break
+        } else {
+          const a = ctx.engine.worldToScreen(r.p)
+          const b = ctx.engine.worldToScreen(pts[0])
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 10) break
+        }
       }
       if (pts.length && dist(r.p, pts[pts.length - 1]) === 0) continue
       // a rectangle: the rectangle mode, or Shift held at the first point
@@ -424,7 +430,7 @@ async function rectCorner(ctx: ToolContext, token: ToolToken, a: Pt, closed: boo
     })
   }
   for (;;) {
-    const r = await ctx.engine.getPoint({ prompt: t('tool.prompt.corner2'), allowDone: true, noSnap: true, onMove })
+    const r = await ctx.engine.getPoint({ prompt: t('tool.prompt.corner2'), allowDone: true, noSnap: true, onMove, ref: a })
     pending = undefined
     if (token.cancelled) return 'exit'
     if (token.undoPoint || r.kind !== 'point') {
@@ -432,7 +438,7 @@ async function rectCorner(ctx: ToolContext, token: ToolToken, a: Pt, closed: boo
       token.finish = false
       return 'back'
     }
-    const c = snapOf(ctx, r.p)?.p ?? r.p
+    const c = r.typed ? r.p : (snapOf(ctx, r.p)?.p ?? r.p)
     if (!inWorkArea(ctx, c)) {
       ctx.status(t('tool.outsideWorkArea'), 'warn')
       continue
@@ -694,7 +700,7 @@ async function twoPoints(ctx: ToolContext, token: ToolToken, color: string): Pro
   const a = await getSnappedPoint(ctx, t('tool.prompt.first'), false)
   if (token.cancelled || a.kind !== 'point') return null
   ctx.session.setPreview({ points: [a.p] })
-  const b = await getSnappedPoint(ctx, t('tool.prompt.second'), false)
+  const b = await getSnappedPoint(ctx, t('tool.prompt.second'), false, undefined, false, a.p)
   if (token.cancelled || b.kind !== 'point') return null
   const units = dist(a.p, b.p)
   if (!(units > 0)) {
@@ -809,27 +815,33 @@ export const scaleRegionTool: Tool = {
   id: 'scale-region',
   async run(ctx, token) {
     const sheet = ctx.sheet()!
-    ctx.hint(t('tool.hint.scaleRegion'))
-    const rect = (a: Pt, b: Pt): Pt[] => [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }]
-    ctx.session.setPreview({ points: [], closed: false, color: REGION_COLOR, flash: undefined })
-    const a = await getSnappedPoint(ctx, t('tool.prompt.corner1'), false)
-    if (token.cancelled || a.kind !== 'point') return
-    const b = await ctx.engine.getPoint({
-      prompt: t('tool.prompt.corner2'),
-      noSnap: true,
-      onMove: p => {
-        const s = snapOf(ctx, p)
-        ctx.session.setPreview({ flash: [rect(a.p, s?.p ?? p)], cursor: s?.p ?? p, snap: s ?? undefined })
+    let poly: Pt[]
+    if (ctx.session.state.mode === 'object') {
+      // the outline of a closed object (a polyline drawn around a detail, a circle)
+      ctx.hint(t('tool.hint.scaleRegionObject'))
+      ctx.session.setPreview({ points: [], closed: false, color: REGION_COLOR, flash: undefined })
+      const onMove = hoverPicker(ctx, false, o => (quantityOf(o.geometry).closed ? describe(o) : t('tool.hover.noArea', { obj: describe(o) })))
+      const r = await ctx.engine.getPoint({ prompt: t('tool.prompt.object'), onMove, noSnap: true })
+      if (token.cancelled || r.kind !== 'point') return
+      const o = ctx.engine.pickAt(r.p, pickOpts(ctx, false))
+      const q = o ? quantityOf(o.geometry) : undefined
+      ctx.session.setPreview({ hover: undefined, hoverLabel: undefined })
+      if (!o || !q?.closed || q.outline.length < 3) {
+        ctx.status(t('tool.cutout.notClosed'), 'warn')
+        return
       }
-    })
-    if (token.cancelled || b.kind !== 'point') return
-    const bp = snapOf(ctx, b.p)?.p ?? b.p
-    const poly = rect(a.p, bp)
+      poly = q.outline
+    } else {
+      // a polygon by points; a rectangle in the rectangle mode or with Shift at the first corner
+      const r = await collectPoints(ctx, token, { closed: true, min: 3, color: REGION_COLOR, hint: t('tool.hint.scaleRegion'), rect: ctx.session.state.mode === 'rect' })
+      if (r === 'exit' || r === 'cancel') return
+      poly = r
+    }
     if (!(Math.abs(polygonArea(poly)) > 0)) {
       ctx.status(t('err.regionEmpty'), 'warn')
       return
     }
-    ctx.session.setPreview({ flash: [poly], cursor: undefined, snap: undefined })
+    ctx.session.setPreview({ points: [], flash: [poly], cursor: undefined, snap: undefined })
     const choice = await ctx.askRegionScale(t('dlg.regionScale'), sheet.drawingId)
     if (!choice || token.cancelled) return
     let scale: { metresPerUnit: number; source: 'calibration' | 'manual' } | { notToScale: true }
@@ -854,6 +866,9 @@ export const REGION_COLOR = '#7c3aed'
 /** Colour of a cut-out being drawn. */
 export const CUT_COLOR = '#e11d48'
 
+/** The answer about areas selected on other sheets, kept while the selection stays (a change of mode restarts the tool). */
+let crossSheetAnswer: { key: string; yes: boolean } | undefined
+
 /**
  * Cut-out: a polygon (by points or a closed object) cut out of areas — the selected areas of the sheet, or
  * else every area of the active group on it. Over and over until Esc; pieces an area is cut into stay targets.
@@ -866,6 +881,25 @@ export const cutoutTool: Tool = {
     const isArea = (l: MeasureLine) => isAreaKind(ctx.store.group(l.groupId)?.kind)
     const chosen = new Set(ctx.session.state.selectedLineIds)
     const selected = ctx.store.project.lines.filter(l => chosen.has(l.id) && onSheet(l) && isArea(l)).map(l => l.id)
+    // areas selected on other sheets (in the table): the same outline is cut from them at the same
+    // coordinates when the user agrees — sheets drawn on one base (floors over one xref) line up
+    const elsewhere = ctx.store.project.lines.filter(l => chosen.has(l.id) && !onSheet(l) && l.method !== 'manual' && isArea(l)).map(l => l.id)
+    if (elsewhere.length) {
+      const key = `${sheet.drawingId}|${sheet.layoutId}|${[...chosen].sort().join(',')}`
+      let yes = crossSheetAnswer?.key === key ? crossSheetAnswer.yes : undefined
+      if (yes === undefined) {
+        const sheets = new Set(ctx.store.project.lines.filter(l => elsewhere.includes(l.id)).map(l => `${l.drawingId}|${l.layoutId}`)).size
+        yes = await ctx.confirm(t('tool.cutout.otherSheetsTitle'), t('tool.cutout.otherSheets', { n: elsewhere.length, sheets }), t('tool.cutout.otherSheetsYes'))
+        if (token.cancelled) return
+        crossSheetAnswer = { key, yes }
+      }
+      if (yes) selected.push(...elsewhere)
+      else if (!selected.length) {
+        // the user picked areas, none of them here: the tool does not turn to the whole active group instead
+        ctx.status(t('tool.cutout.noneHere'), 'warn')
+        return
+      }
+    }
     const g = activeGroup(ctx)
     const byGroup = !selected.length && g && isAreaKind(g.kind) ? g.id : undefined
     const targets = new Set(selected)
@@ -968,7 +1002,7 @@ export const pasteTool: Tool = {
       const r = await ctx.engine.getPoint({ prompt: t('tool.prompt.paste'), noSnap: true, onMove: follow })
       pending = undefined
       if (token.cancelled || r.kind !== 'point') return
-      const at = resolvePoint(ctx, r.p).p
+      const at = r.typed ? r.p : resolvePoint(ctx, r.p).p
       if (!inWorkArea(ctx, at)) {
         ctx.status(t('tool.outsideWorkArea'), 'warn')
         continue
@@ -1011,7 +1045,7 @@ export const workAreaTool: Tool = {
     ctx.session.setPreview({ points: [], closed: false, color: WORK_COLOR, flash: undefined })
     const a = await ctx.engine.getPoint({ prompt: t('tool.prompt.corner1'), noSnap: true })
     if (token.cancelled || a.kind !== 'point') return
-    const b = await ctx.engine.getPoint({ prompt: t('tool.prompt.corner2'), noSnap: true, onMove: p => ctx.session.setPreview({ flash: [rect(a.p, p)] }) })
+    const b = await ctx.engine.getPoint({ prompt: t('tool.prompt.corner2'), noSnap: true, ref: a.p, onMove: p => ctx.session.setPreview({ flash: [rect(a.p, p)] }) })
     if (token.cancelled || b.kind !== 'point') return
     const box = { minX: Math.min(a.p.x, b.p.x), minY: Math.min(a.p.y, b.p.y), maxX: Math.max(a.p.x, b.p.x), maxY: Math.max(a.p.y, b.p.y) }
     if (!(box.maxX > box.minX && box.maxY > box.minY)) return
@@ -1170,6 +1204,7 @@ export const zoomWindowTool: Tool = {
     const b = await ctx.engine.getPoint({
       prompt: t('tool.prompt.corner2'),
       noSnap: true,
+      ref: a.p,
       onMove: p => ctx.session.setPreview({ flash: [rect(a.p, p)] })
     })
     if (token.cancelled || b.kind !== 'point') return

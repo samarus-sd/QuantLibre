@@ -2,7 +2,8 @@
 // of its measured value — the area of walls from their length, a volume from an area, a length from a
 // count — and the perimeter of an area. They are computed, never stored: a change of the height, the
 // scale or the points changes them by itself. Pure functions: no DOM, no engine.
-import type { DimensionGroup, GroupKind, MeasureLine, Project } from './model'
+import type { DimensionGroup, GroupKind, MeasureLine, Project, Pt } from './model'
+import { polygonArea } from './geometry'
 import { isAreaKind, isCounted } from './model'
 import { cutShape, type Shape, shapeArea, shapePerimeter } from './polygons'
 import { lineMetresPerUnit } from './scaleRegions'
@@ -63,6 +64,20 @@ export function linePerimeterRaw(l: Pick<MeasureLine, 'points' | 'cutouts'>): nu
 /** The area left after the cut-outs, drawing units² (on the outline's points; arcs are already polylines). */
 export function netAreaRaw(l: Pick<MeasureLine, 'points' | 'cutouts'>): number {
   return lineShapes(l).reduce((a, s) => a + shapeArea(s), 0)
+}
+
+/**
+ * What cut-outs take from an outline, drawing units² (the outline's polygon less the one piece left), or why
+ * they cannot be kept: they take all of it, or leave it in pieces. Used when a cut-out is edited and for the
+ * value shown while it is dragged, so both agree.
+ */
+export function cutoutsTake(outline: readonly Pt[], cuts: readonly (readonly Pt[])[]): { taken: number } | { refused: 'empty' | 'split' } {
+  if (!cuts.length) return { taken: 0 }
+  const area = polygonArea(outline)
+  const pieces = cutShape(outline, cuts).filter(s => shapeArea(s) > area * 1e-9)
+  if (!pieces.length) return { refused: 'empty' }
+  if (pieces.length > 1) return { refused: 'split' }
+  return { taken: Math.max(0, area - shapeArea(pieces[0])) }
 }
 
 /**

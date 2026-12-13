@@ -76,7 +76,7 @@ The ribbon fits the width of the window. When a tab does not fit, small buttons 
 - **Drawing view** (centre): the drawing, with the view toolbar at its right edge (select, pan, window, fit, zoom, rotate, [tape measure](#tape-measure), layers, background) and a banner above it when something needs attention (missing drawings, missing external references, an older revision shown).
 - **Measurements** (bottom): the table of measurements of the active group or folder, with the zone filter above it, the **Zones** tab (totals by zone) and **Details** on the right (the open drawing and the selected measurements).
 - **Notification bell** (on the drawing, bottom right): messages that stay while their cause lasts — missing fonts, a scale not checked, measurements in a region not to scale, scale regions whose viewport is gone, drawings of the project missing in this browser, changes that could not be saved. A message goes by itself when the cause is fixed; closing it hides it until it changes or another drawing is opened.
-- **Status bar**: messages (with "Undo" after a deletion), the open drawing and its revision, the sheet (with its multiplier and the turn of the view), the scale a measurement would get under the cursor (of the scale region there, or of the sheet), cursor coordinates in metres, font status, key hints for the current tool and the storage used.
+- **Status bar**: messages (with "Undo" after a deletion), the open drawing and its revision, the sheet (with its multiplier and the turn of the view), the scale a measurement would get under the cursor (of the scale region there, or of the sheet), cursor coordinates in metres (by the scale under the cursor: of the scale region there, or of the sheet), font status, key hints for the current tool and the storage used.
 
 **Resizing.** Drag the borders to change the left panel width, bottom panel height, Details width and the split between the two trees. Double-click a border to restore the default size. Panels can be hidden on the View tab ("Reset layout" restores the default). Sizes are remembered in the browser.
 
@@ -265,7 +265,7 @@ A count group is drawn on the sheet as markers. Choose the shape (Circle, Square
 
 ### Folders
 
-The groups tree has folders and sub-folders, just like the drawings tree (`A\B` for a sub-folder, drag and drop, "Move to folder…", keyboard navigation). New groups go into the selected folder. Selecting a folder highlights all its groups on the drawing, and the table shows all their measurements with a **Group** column (a total is shown when all of them have the same unit).
+The groups tree has folders and sub-folders, just like the drawings tree (`A\B` for a sub-folder, drag and drop, "Move to folder…", keyboard navigation). New groups go into the selected folder. A folder row shows the total of its groups and sub-folders, one per unit (for example `120.50 m² · 36.00 m`; the zone filter applies). Units with nothing measured yet are left out of the row; its tooltip lists all the units with the number of groups. Selecting a folder highlights all its groups on the drawing, and the table shows all their measurements with a **Group** column (a total is shown when all of them have the same unit).
 
 ### Multi-select
 
@@ -316,10 +316,13 @@ Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works 
 
 **Cut-out** (key **X**; Home and Measure tabs) cuts a polygon out of areas and volumes: of the areas selected on the sheet, or else of every area of the active group on it.
 
+When areas on other sheets are selected too (in the table, with the drawing filter off), the tool asks once for that selection whether to cut the same outline from them at the same coordinates. If you decline and no area of this sheet is selected, the tool stops and says so rather than cutting the whole active group. This suits sheets drawn on one base, such as floors over one external reference; on a sheet whose coordinates differ the cut simply misses.
+
 - **By points:** click the corners and close as for an area. **Rectangle:** two opposite corners. **By object:** click a closed polyline or circle.
 - A cut inside an area makes a hole; one over its edge a notch. The value, the perimeter and the derived quantities follow. The tool stays on for the next cut until **Esc**.
 - An area cut into separate pieces becomes one measurement per piece (with the group, zones, note, multiplier and height of the original); one cut away entirely is deleted.
 - The table marks an area with cut-outs; Details shows the outline before the cut-outs and what they take away. **Take back cut-outs** (Details, row menu) makes the whole outline count again. Dragging points of the outline keeps the cut-outs. Each cut is one undo step.
+- **Editing a cut-out:** select the area; its cut-outs have red handles. Drag a corner to move it, drag the middle of a side to add a corner, right click a corner to delete it or to **Take back this cut-out** alone. A change that would leave the area in pieces, take all of it, or move the cut-out off the area (where it takes nothing) is refused and the status bar says why (cut across an area with the tool instead).
 
 ### Merging areas
 
@@ -376,13 +379,14 @@ On a paper sheet whose viewports are scale regions, the sheet's own scale only c
 
 A part of a sheet can have its own scale: a detail drawn at 1:20 next to a plan at 1:100, or each viewport of a paper sheet. A measurement uses the scale of the region its points lie in; outside the regions it uses the sheet scale.
 
-- **Scale region** (Drawings tab, group *Sheet scale*): pick two opposite corners, then choose the scale: **1 : N** against the drawing units (a detail at 1:20 on a millimetre sheet is 1 : 20), **Calibrate by two points** inside the region, or **Not to scale**.
+- **Scale region** (Drawings tab, group *Sheet scale*): draw its outline — **By points** (click the corners, close with **Enter**, a right click or the first point; **Shift** at the first corner makes a rectangle), **Rectangle** (two opposite corners) or **By object** (a closed polyline or circle around the detail) — then choose the scale: **1 : N** against the drawing units (a detail at 1:20 on a millimetre sheet is 1 : 20), **Calibrate by two points** inside the region, or **Not to scale**.
 - **Viewports of a paper sheet** become regions by themselves the first time the sheet is shown, as long as nothing is measured on it yet. Their scale is the viewport scale applied to the model sheet's scale, so calibrating the model updates them too. On a sheet that already has measurements use **From viewports**; the status bar tells you when such a sheet is shown.
 - A measurement picked by object through a viewport always uses that viewport's region, even when the object runs outside its frame.
 - **Not to scale** regions refuse lengths and areas by points or by object (counts are allowed), and points of a measurement cannot be dragged into them. A region that already holds measurements cannot be marked not to scale, and a region cannot be deleted when that would leave its measurements in a region that is not to scale. A measurement that still ends up there (for example in a project from a file) is reported in the status bar and marked in Details and in its callout: its value uses the sheet scale and should be moved or deleted.
 - When a new file of the drawing has another viewport scale or frame, showing the sheet recalculates its measurements as one undo step and says so in the status bar. A region whose viewport is no longer in the drawing is deleted when nothing is measured in it; otherwise it keeps its old frame and scale, the status bar tells you, and the **Scale regions** window marks it.
 - When the points of a new measurement are not all in one region, the status bar warns you: it is computed by the region holding most of its points (at least half), otherwise by the sheet. The value shown while you draw or drag points already uses the scale it will be saved with.
-- **Scale regions** (Drawings tab) lists the regions of the sheet with their scale and the number of measurements in each: show, change the scale, rename, delete, and switch the frames on the drawing on or off. Deleting a region or changing its scale recalculates its measurements; each change is one undo step.
+- **Scale regions** (Drawings tab) lists the regions of the sheet with their scale and the number of measurements in each: show, change the scale, edit the frame, rename, delete, and switch the frames on the drawing on or off.
+- **Edit the frame on the drawing** (a button on the region's row): the frame gets handles. Drag a corner (with snap), drag the middle of a side to add a corner, right click a corner to delete it; **Esc**, **Done** or a click beside the frame ends the editing. When the new frame changes measured values, they are listed first (was → now). The frame of a viewport region follows its viewport and is not edited by hand. Deleting a region or changing its scale recalculates its measurements; each change is one undo step.
 - **Details** shows the region a selected measurement was computed by.
 
 ### Manual values
@@ -412,14 +416,26 @@ Type `3`, `1,5` or `2 × 3`; leave it empty (or 1) for none. The quantity of a m
 | Key | Action |
 |---|---|
 | Enter or right click | Finish the line or close the outline; with Manual, type a value without a place |
+| Typing coordinates, Enter | Enter the point by coordinates in the box next to the cursor (see below); Enter then enters the point instead of finishing |
 | Shift + first click | A rectangle by two corners (By points) |
-| Backspace, Ctrl+Z | Remove the last point |
+| Backspace, Ctrl+Z | Remove the last point (once you type in the coordinate box, Backspace corrects the number) |
 | Esc | Cancel the current measurement or exit the tool |
 | Tab / Shift+Tab | Next or previous object or block level under the cursor |
 | Space + drag, middle button | Pan without interrupting the measurement |
 | Mouse wheel, view buttons | Zoom and navigate without interrupting the measurement |
 | F3 | Snap on or off |
 | F8 / F10 | Ortho / polar on or off |
+
+**Typing coordinates.** While a point is asked for, the box next to the cursor shows its X and Y; type into it instead of clicking:
+
+- `12` Tab `3.5` — X and Y;
+- `12;3.5` in X alone — both at once;
+- `@5;0` or `@5` Tab `0` — relative to the last point;
+- `10<90` — distance and angle (degrees, counter-clockwise from the X axis); `@10<90` from the last point.
+
+The decimal sign is the one of the interface language, as the box shows its numbers: in English `3.5`, and a comma may also separate X from Y (`12,3.5`, `@5,0`); in Russian and Spanish `3,5`, and only `;` separates (`12;3,5`, `@5;0`).
+
+Coordinates are in metres, whatever units the drawing is in: on a drawing in millimetres type 2.5 for 2500 mm. The scale is the one of the figure: at its last point (of the scale region there, otherwise of the sheet), so inside a detail at 1:20 `@1;0` is one metre of that detail even when the cursor has left it; for the first point, the scale under the cursor, as the status bar shows. A typed point is exact: snap, ortho and polar do not move it. To close an outline by typing, type its first point again as the box shows it (or press Enter in an empty box). Text the box cannot read is marked red and the status bar shows what it accepts; clear the box to finish with Enter as usual.
 
 ---
 
@@ -447,7 +463,7 @@ The bottom panel shows the measurements of the active group (or of the selected 
 - **Filter by drawing**: the *Drawing* chip above the table shows all measurements, those of the open drawing or of the open sheet (they follow what is on screen), or of a chosen drawing and one of its sheets. It applies to the table and to the totals of the Zones tab. The ✕ next to the chips clears the drawing and zone filters.
 - **Go to measurement…** (Ctrl+G): type a measurement ID as in the CSV export or the *Line ID* column of the Excel report, or its first characters. Its drawing and sheet open, the view zooms to it and the table shows its row. Several IDs at once — for example a column of IDs copied from Excel and pasted into the box — select all those measurements; the drawing and sheet of the first one open, and the status bar says how many were found, how many are on other sheets and which IDs are not in the project (several IDs are matched whole, not by their first characters).
 - **Details** shows the selected measurement: sheet and scale (and where the scale came from), method, measured value and multiplier (when there is one), exact and rounded values, value in drawing units, points, when it was created and by whom, when it was last changed and by whom, object, layer, path, zones and note. You can edit the zones and the note. With several measurements selected, their zones can be changed together.
-- The totals show the sum per group. When a folder mixes units, only a count of measurements is shown.
+- The totals show the sum per group. When a folder mixes units, only a count of measurements is shown here; the folder row in the groups tree shows a total per unit.
 - **Manual values** are marked *Manual* in the Method column and in italics in Exact; the total line says how much of it was typed by hand ("manual N: value"), and Details shows the input and whether the value is placed on the drawing (see [Manual values](#manual-values)).
 - **Measurements not accepted after a revision are excluded from totals.** The table shows "not accepted N: value" next to the total so you can see what is held back (see [Revisions](#10-revisions)).
 - **Not in totals**: to leave a measurement out of the quantities without deleting it (an option, an alternative, a part still under discussion), choose **Not in totals** in its context menu, or clear **In totals** in Details; several selected measurements change together, with one undo step. Such a measurement stays in the table — greyed out, its quantity struck through and marked Σ — and on the drawing, drawn faint. It counts nowhere: not in the group totals, the zones, the workbook, the reports or releases. The total line of the table says "not in totals N: value". The CSV and the Excel *Measurements* report mark it in the *Status* column, *Quantities by groups* with **Measured in detail** shows its part apart, and the Check panel lists it as a note. The same command or the box counts it again. A measurement whose approval status locks it cannot be left out or counted again until its status is changed.
@@ -724,7 +740,7 @@ Press **?** in the application for the full list.
 | Ctrl+C / Ctrl+Shift+C | Copy the selected measurements / with a base point |
 | Ctrl+V | Paste measurements |
 | F2 | Rename (in trees); for a group, its properties window |
-| Enter | Finish the line or close the outline |
+| Enter | Finish the line or close the outline; after typing coordinates, enter that point |
 | Right click | Finish or close while measuring |
 | Backspace | Remove the last point while measuring |
 | Tab / Shift+Tab | Next / previous object or block level under the cursor |

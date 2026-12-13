@@ -2,7 +2,7 @@
 // and the measurement in progress. Engine-independent: only worldToScreen() is used.
 import { boxOf, type Box, centroid, polygonArea, polylineLength } from '../core/geometry'
 import { DEFAULT_MARKER, type DimensionGroup, type GroupKind, isAreaKind, type MeasureLine, type Pt } from '../core/model'
-import { DERIVED_KINDS, DERIVED_UNIT, derivedOf, lineDepth, lineHeight, lineShapes, lineWidth, netAreaRaw } from '../core/derived'
+import { cutoutsTake, DERIVED_KINDS, DERIVED_UNIT, derivedOf, lineDepth, lineHeight, lineShapes, lineWidth, netAreaRaw } from '../core/derived'
 import type { Shape } from '../core/polygons'
 import { groupName, scaleRegionName, zoneCategoryName } from '../core/names'
 import { folderPathText } from '../core/tree'
@@ -13,7 +13,7 @@ import type { CadEngine } from '../cad/engine'
 import { drawMarker } from './markers'
 import { labelAnchor, labelText, lineNumbers } from './labels'
 import { changesOn } from '../core/revisions'
-import { editHandles, type EditHandles, isEditable } from './edit'
+import { editHandles, type EditHandles, isEditable, lineRings } from './edit'
 import { quantityOf } from './quantity'
 import { type CountedItem, matchInstances, matchObject } from './counted'
 import type { Session } from './session'
@@ -160,7 +160,7 @@ export class Overlay {
           .map(l => ({ ...l, points: l.origin!.points, review: undefined }))
       : p.lines
           .filter(l => l.drawingId === s.drawingId && l.layoutId === s.layoutId)
-          .map(l => (s.editPoints?.lineId === l.id ? this.dragged(l, s.editPoints.points) : l))
+          .map(l => (s.editPoints?.lineId === l.id ? this.dragged(l, s.editPoints.points, s.editPoints.cutout) : l))
     // changes of the last revision: added green, changed orange, deleted red (where they were)
     const rv = s.revisionView
     if (s.showChanges && rv && rv.drawingId === s.drawingId && !s.viewingRevisionId) {
@@ -190,7 +190,8 @@ export class Overlay {
       }
     }
     // scale regions of the sheet: a dashed frame with the name and scale at its top left corner
-    if (this.showRegions && !s.viewingRevisionId && s.drawingId && s.layoutId) this.drawRegions(s.drawingId, s.layoutId, toS)
+    // (the region whose frame is edited is drawn even with the frames switched off)
+    if ((this.showRegions || s.editRegion) && !s.viewingRevisionId && s.drawingId && s.layoutId) this.drawRegions(s.drawingId, s.layoutId, toS)
     // working area: the rest of the sheet is shaded, measurements are drawn only inside it
     const wa = s.workArea && s.workArea.drawingId === s.drawingId && s.workArea.layoutId === s.layoutId ? s.workArea.box : undefined
     if (wa) {
@@ -257,10 +258,14 @@ export class Overlay {
 
     // handles of the one selected measurement: points (move, delete) and segment middles (insert)
     const editable = !s.viewingRevisionId && s.tool === 'idle' && s.selectedLineIds.length === 1 ? lines.find(l => l.id === s.selectedLineIds[0]) : undefined
-    if (editable && isEditable(editable)) {
+    if (editable && isEditable(editable) && !s.editRegion) {
       const g = this.store.group(editable.groupId)
-      if (g) this.drawHandles(editHandles(editable.points, g.kind), g.color, toS)
+      // an area's cut-outs have handles of their own, in the cut-out colour
+      if (g) for (const r of lineRings(editable, g.kind)) this.drawHandles(r.h, r.ring < 0 ? g.color : CUT_COLOR, toS)
     }
+    // handles of the scale region whose frame is edited
+    const er = s.editRegion && !s.viewingRevisionId ? this.store.scaleRegion(s.editRegion.id) : undefined
+    if (er && er.drawingId === s.drawingId && er.layoutId === s.layoutId) this.drawHandles(editHandles(s.editRegion!.points ?? er.polygon, 'area'), REGION_COLOR, toS)
 
     // callout of the measurement under the cursor
     const hovered = this.hover && lines.find(l => l.id === hoverId)
@@ -583,8 +588,21 @@ export class Overlay {
   }
 
   /** The measurement with its dragged points and the value they give (not saved yet). */
-  private dragged(l: MeasureLine, points: Pt[]): MeasureLine {
+  private dragged(l: MeasureLine, points: Pt[], cutout?: number): MeasureLine {
     const g = this.store.group(l.groupId)
+    if (cutout !== undefined && l.cutouts?.[cutout]) {
+      // a cut-out dragged: the outline stays, the value is the outline less the cut-outs as they are now —
+      // worked out as when it is saved (an outline from an object keeps its own exact area, arcs included)
+      const cutouts = l.cutouts.map((c, k) => (k === cutout ? points : c))
+      try {
+        const res = cutoutsTake(l.points, cutouts)
+        if ('taken' in res && l.rawValue > 0) return { ...l, cutouts, value: (l.value * Math.max(0, l.rawValue + (l.cutArea ?? 0) - res.taken)) / l.rawValue }
+      } catch {
+        /* an outline the polygon library cannot cut: the plain value below */
+      }
+      const mpu = this.store.scaleFor(l.drawingId, l.layoutId, l.points).mpu
+      return { ...l, cutouts, value: netAreaRaw({ points: l.points, cutouts }) * mpu * mpu * lineDepth(g, l) }
+    }
     // dragged points drop the object, so the region is found by the points alone (as when saved)
     const mpu = this.store.scaleFor(l.drawingId, l.layoutId, points).mpu
     const area = () => (l.cutouts?.length ? netAreaRaw({ points, cutouts: l.cutouts }) : polygonArea(points))
@@ -599,8 +617,10 @@ export class Overlay {
     ctx.save()
     ctx.font = '600 11px system-ui, sans-serif'
     ctx.textBaseline = 'middle'
+    const edit = this.session.state.editRegion
     for (const r of regions) {
-      const pts = r.polygon.map(toS)
+      if (!this.showRegions && r.id !== edit?.id) continue
+      const pts = (edit?.id === r.id && edit.points ? edit.points : r.polygon).map(toS)
       ctx.strokeStyle = REGION_COLOR
       ctx.fillStyle = hexA(REGION_COLOR, 0.035)
       ctx.lineWidth = 1.25

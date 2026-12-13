@@ -208,7 +208,7 @@ p.small { font-size: 12px; margin: 0; }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--line-soft); }
 .menu-head { padding: 6px 10px 3px 26px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .menu-swatch { display: inline-block; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
-.tooltip { position: fixed; z-index: 1100; max-width: 320px; padding: 7px 10px; background: #1f2833; color: #fff; border-radius: 7px; font-size: 12px; line-height: 1.35; box-shadow: 0 6px 20px rgba(0, 0, 0, .22); pointer-events: none; }
+.tooltip { position: fixed; z-index: 1100; max-width: 320px; white-space: pre-line; padding: 7px 10px; background: #1f2833; color: #fff; border-radius: 7px; font-size: 12px; line-height: 1.35; box-shadow: 0 6px 20px rgba(0, 0, 0, .22); pointer-events: none; }
 .tooltip .tip-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .tooltip kbd { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .25); color: #fff; }
 .tooltip .tip-text { margin-top: 3px; color: #c9d1dc; }
@@ -681,3 +681,18 @@ table.totals tr.down td.strong { color: #b42318; }
 .report-checks { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 6px 10px; border: 1px solid #f0c36d; border-radius: 6px; background: #fff8e6; font-size: 12.5px; }
 .report-checks.err { border-color: #f1a7a1; background: #fdeeed; }
 .report-checks > span { flex: 1; }
+.badge.regionbadge { display: inline-flex; align-items: center; gap: 4px; background: #ede9fe; color: #6d28d9; font-weight: 600; }
+
+/* the engine's coordinate boxes next to the cursor while a point is picked, in the look of the app; shown
+   only while the pointer is over the drawing (before it gets there the engine puts them at a stale place) */
+#cad .ml-floating-input { gap: 2px; padding: 3px 6px; background: rgba(255, 255, 255, .96); color: var(--text); border: 1px solid var(--line); border-radius: 7px; box-shadow: var(--shadow-pop); font: 12px/1.3 Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+#cad .ml-floating-input-label { color: var(--text-2); font-weight: 600; margin-right: 2px; }
+#cad .ml-floating-input input { width: 84px; height: 22px; margin-left: 4px; padding: 1px 5px; background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font: inherit; font-variant-numeric: tabular-nums; }
+#cad .ml-floating-input input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+#cad .ml-floating-input input.invalid { border-color: var(--err); color: var(--err); }
+/* a box being typed in stays (a hidden field loses the focus) */
+#view:not(.ptr-in) .ml-floating-input:not(:focus-within) { visibility: hidden; }
+#measureBar .regionbadge { flex-shrink: 0; }
+#measureBar .mbhint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* not placed yet (a tool started from the keyboard, the mouse not moved since): app.ts marks it when the mouse moves */
+#cad .ml-floating-input:not(.ql-placed):not(:focus-within) { visibility: hidden; }
