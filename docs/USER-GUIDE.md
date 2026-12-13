@@ -297,7 +297,7 @@ Click points on the drawing.
 
 ### By object
 
-Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works inside nested blocks and through the viewports of a layout. Before you click, the object is highlighted with its type, layer and value. **Tab** and **Shift+Tab** choose among several objects under the cursor. An object already measured in the group is not added a second time. A hatch gives its area; the highlight outline is its bounding box.
+Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works inside nested blocks and through the viewports of a layout. Before you click, the object is highlighted with its type, layer and value. **Tab** and **Shift+Tab** choose among several objects under the cursor. An object already measured in the group is not added a second time. A hatch gives its area and its outline; holes in it become cut-outs of the measurement, and of a hatch made of separate parts the click takes the part under the cursor. Inside a hatch's bounding box but outside the hatch (a hole, the empty corner of an L-shaped hatch) the hatch is not picked.
 
 ### Count
 
@@ -766,12 +766,13 @@ Press **?** in the application for the full list.
 - **DWG parsing speed.** DWG files are read by an open-source parser, which is slower than commercial engines on heavy files. DWG versions from R14 to 2018 are supported as far as the parser allows. Parsing runs in a Web Worker, but drawing a large sheet happens on the main thread, so the interface may briefly freeze.
 - **Hidden browser tab.** Browsers slow down timers and animation in a hidden tab; opening a drawing can then take much longer. Keep the tab visible while a drawing opens.
 - **Fonts.** Text fonts are downloaded on demand from the configured font repository; drawings are never sent. For a fully offline setup, use "Only fonts in this browser" or point the build at your own font location.
-- **Hatches.** The area comes from the engine; the highlight outline is the bounding box.
+- **Hatches.** The area comes from the hatch itself. Its outline is its boundary; holes inside it become cut-outs of the measurement. A hatch made of separate parts is measured one part at a time: a click takes the part under the cursor (each part can be measured into the same group once), whose area is then computed from its boundary (arcs taken as short straight pieces), not read from the hatch. A hatch tilted out of the drawing plane, or one with a very large number of boundary points, is outlined by its bounding box. Used as a cut-out, a hatch cuts its whole outline, its holes included.
 - **Sheets are in sheet units.** Measuring on a layout uses sheet units: inside a viewport region the viewport scale applies, elsewhere calibrate the sheet. Viewport regions are rectangles (a clipped viewport keeps its rectangular frame) and ignore a view twist.
+- **Clipped blocks and references (XCLIP).** Only the part inside the clip boundary is shown, and only that part is picked, snapped to, counted (a block counts where its insertion point is), highlighted and used by Room by click: a line crossing the boundary is measured by object up to it (the piece under the cursor). A hatch or text crossing the boundary is taken whole. A clip that hides the inside of its boundary ("invert") is not always read correctly from the file.
 - **Dynamic blocks.** "All such blocks" tells the states of a dynamic block apart by their anonymous blocks: two states that AutoCAD stores in the same anonymous block count as one. The family is known only when the drawing carries the dynamic-block data (most DWG files do).
 - **Room by click** is experimental: it works on the lines visible on the screen, so layers that are not walls must be switched off (through a viewport, a layer frozen only in that viewport still counts as a wall); an opening wider than the gap leaves the room open; very large views lower the precision (zoom to the floor you measure).
 - **Turning the view** works in quarter turns and not on paper sheets with viewports.
 - **Several tabs** coordinate through the browser (Web Locks); in a browser without them every tab edits and the last one to save wins.
-- **Revision comparison** matches objects by handle only; a redrawn sheet gives a low-match warning and there is no geometric comparison.
+- **Revision comparison** matches objects by handle; a redrawn sheet and PDF pages are compared by content and place, which is slower and less exact (see Revisions).
 - **Bills of quantities from Excel** must be `.xlsx` files (not `.xls`); quantities are written as values into the chosen column, and cells of that column holding formulas are left as they are.
 - **Storage is per browser.** Projects live in the browser profile; use a [project package](#project-package-quantlibre) to move them between computers. Templates and the clipboard of measurements are per browser (the clipboard per tab) as well.

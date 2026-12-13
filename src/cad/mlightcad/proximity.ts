@@ -48,10 +48,19 @@ export function proximity(g: CadGeometry, p: Pt, tol: number, solid = false): Pr
       return { tier: d <= tol ? 0 : 2, d, a: 0 }
     }
     case 'region': {
+      // a hatch or region by its loops (a box when its outline is unknown): inside — an odd number of loops
+      // around the cursor, so a hole or an empty corner of an L-shaped hatch is not on it
       const b = boxOfLoops(g.loops)
       if (!b) return { tier: 2, d: Infinity, a: 0 }
-      const d = boxDist(b)
-      return d === 0 ? { tier: 1, d: 0, a: g.area || boxArea(b) } : { tier: 2, d, a: 0 }
+      if (boxDist(b) > tol) return { tier: 2, d: boxDist(b), a: 0 }
+      let inside = false
+      let edge = Infinity
+      for (const l of g.loops) {
+        if (pointInPolygon(p, l)) inside = !inside
+        for (let i = 0; i < l.length; i++) edge = Math.min(edge, pointSegmentDistance(p, l[i], l[(i + 1) % l.length]))
+      }
+      if (inside) return { tier: 1, d: 0, a: g.area || boxArea(b) }
+      return edge <= tol ? { tier: 1, d: edge, a: g.area || boxArea(b) } : { tier: 2, d: edge, a: 0 }
     }
     case 'dimension':
     case 'block':

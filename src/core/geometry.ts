@@ -270,3 +270,116 @@ export function similarityOf(T: (p: Pt) => Pt, at: Pt = { x: 0, y: 0 }): { scale
 export function arcAnglesThrough(start: number, end: number, s: { rot: number; mirror: boolean }): { start: number; end: number } {
   return s.mirror ? { start: normAngle(s.rot - end), end: normAngle(s.rot - start) } : { start: normAngle(start + s.rot), end: normAngle(end + s.rot) }
 }
+
+/** Is point `p` on the edge of a closed ring (within `eps`)? */
+function onRing(p: Pt, ring: readonly Pt[], eps: number): boolean {
+  for (let i = 0; i < ring.length; i++) if (pointSegmentDistance(p, ring[i], ring[(i + 1) % ring.length]) <= eps) return true
+  return false
+}
+
+/**
+ * Is ring `a` inside ring `b` (rings of one hatch or region, which do not cross): none of its vertices is outside
+ * `b`, and some vertex — or, when all of them lie on the edge of `b`, the middle of some edge — is inside it.
+ * Vertices on the edge of `b` decide nothing, so a hole touching the outline is still found.
+ */
+export function ringInside(a: readonly Pt[], b: readonly Pt[]): boolean {
+  const ba = boxOf(a)
+  const bb = boxOf(b)
+  if (!ba || !bb || a.length < 3 || b.length < 3) return false
+  const eps = Math.hypot(bb.maxX - bb.minX, bb.maxY - bb.minY) * 1e-9
+  if (ba.minX < bb.minX - eps || ba.maxX > bb.maxX + eps || ba.minY < bb.minY - eps || ba.maxY > bb.maxY + eps) return false
+  let decided = false
+  for (const v of a) {
+    if (onRing(v, b, eps)) continue
+    if (!pointInPolygon(v, b)) return false
+    decided = true
+  }
+  if (decided) return true
+  for (let i = 0; i < a.length; i++) {
+    const m = { x: (a[i].x + a[(i + 1) % a.length].x) / 2, y: (a[i].y + a[(i + 1) % a.length].y) / 2 }
+    if (!onRing(m, b, eps)) return pointInPolygon(m, b)
+  }
+  return false
+}
+
+/** One part of a hatch or region: an outer ring and the holes in it, as indices into its rings. */
+export interface RingPart {
+  outer: number
+  holes: number[]
+}
+
+/** Most rings sorted into parts; a hatch with more is taken as its first ring alone. */
+const MAX_PART_RINGS = 400
+
+/**
+ * Rings of a hatch or region sorted into parts: a ring inside an even number of others is an outer ring, one
+ * inside an odd number is a hole of the smallest ring around it (an island in a hole is a part of its own).
+ * Parts come in the order of their outer rings.
+ */
+export function regionParts(rings: readonly (readonly Pt[])[]): RingPart[] {
+  if (!rings.length) return []
+  if (rings.length === 1 || rings.length > MAX_PART_RINGS) return [{ outer: 0, holes: [] }]
+  const areas = rings.map(r => polygonArea(r))
+  const around = rings.map((r, i) => rings.map((_, j) => j).filter(j => j !== i && areas[j] >= areas[i] && ringInside(r, rings[j])))
+  const parts = new Map<number, RingPart>()
+  const out: RingPart[] = []
+  rings.forEach((_, i) => {
+    if (around[i].length % 2 === 0) {
+      const p = { outer: i, holes: [] }
+      parts.set(i, p)
+      out.push(p)
+    }
+  })
+  rings.forEach((_, i) => {
+    if (around[i].length % 2 === 0) return
+    // the ring right around it: the one inside as many others as it is, less one
+    const parent = around[i].filter(j => around[j].length === around[i].length - 1).sort((x, y) => areas[x] - areas[y])[0]
+    parts.get(parent)?.holes.push(i)
+  })
+  return out
+}
+
+/** Are two outlines the same points in the same order (to a millionth of their size)? */
+export function sameOutline(a: readonly Pt[], b: readonly Pt[]): boolean {
+  if (a.length !== b.length) return false
+  const bb = boxOf(b)
+  if (!bb) return !a.length
+  const eps = Math.max(Math.hypot(bb.maxX - bb.minX, bb.maxY - bb.minY) * 1e-6, 1e-9)
+  return a.every((p, i) => Math.abs(p.x - b[i].x) <= eps && Math.abs(p.y - b[i].y) <= eps)
+}
+
+/** Are two closed rings the same, whichever vertex each starts at and whichever way it runs (to a millionth of its size)? */
+export function sameRing(a: readonly Pt[], b: readonly Pt[]): boolean {
+  const n = a.length
+  if (n !== b.length || !n) return n === b.length
+  const bb = boxOf(b)!
+  const eps = Math.max(Math.hypot(bb.maxX - bb.minX, bb.maxY - bb.minY) * 1e-6, 1e-9)
+  const eq = (p: Pt, q: Pt) => Math.abs(p.x - q.x) <= eps && Math.abs(p.y - q.y) <= eps
+  for (let s = 0; s < n; s++) {
+    if (!eq(a[0], b[s])) continue
+    let fwd = true
+    let back = true
+    for (let i = 1; i < n && (fwd || back); i++) {
+      if (fwd && !eq(a[i], b[(s + i) % n])) fwd = false
+      if (back && !eq(a[i], b[(s - i + n) % n])) back = false
+    }
+    if (fwd || back) return true
+  }
+  return false
+}
+
+/** Rings without repeats (a boundary written twice, as some exports do); sorted by area, so a repeat is a neighbour. */
+export function uniqueRings(rings: readonly Pt[][]): Pt[][] {
+  if (rings.length > MAX_PART_RINGS) return [...rings]
+  const areas = rings.map(r => polygonArea(r))
+  const out: Pt[][] = []
+  const outAreas: number[] = []
+  rings.forEach((r, i) => {
+    const tol = Math.max(areas[i] * 1e-6, 1e-12)
+    if (!out.some((o, j) => Math.abs(outAreas[j] - areas[i]) <= tol && sameRing(o, r))) {
+      out.push(r)
+      outAreas.push(areas[i])
+    }
+  })
+  return out
+}

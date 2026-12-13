@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { CadGeometry } from '../src/cad/engine'
 import { proximity } from '../src/cad/mlightcad/proximity'
+import { quantityOf, strokesOf } from '../src/app/quantity'
 
 const rank = <T extends { tier: number; d: number; a: number }>(xs: T[]): T[] => [...xs].sort((x, y) => x.tier - y.tier || x.d - y.d || x.a - y.a)
 
@@ -34,5 +35,41 @@ describe('proximity: ranking objects under the cursor', () => {
     const a = { id: 'big', ...proximity(big, p, tol, true) }
     const b = { id: 'small', ...proximity(small, p, tol, true) }
     expect(rank([a, b])[0].id).toBe('small')
+  })
+})
+
+describe('proximity and quantity of hatches by their loops', () => {
+  const L = [
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+    { x: 10, y: 4 },
+    { x: 4, y: 4 },
+    { x: 4, y: 10 },
+    { x: 0, y: 10 }
+  ]
+  const hole = [
+    { x: 1, y: 1 },
+    { x: 3, y: 1 },
+    { x: 3, y: 3 },
+    { x: 1, y: 3 }
+  ]
+  const hatch: CadGeometry = { kind: 'region', loops: [L, hole], area: 64 - 4 }
+
+  it('the empty corner of an L-shaped hatch and its hole are not on it', () => {
+    expect(proximity(hatch, { x: 8, y: 8 }, 0.1).tier).toBe(2)
+    expect(proximity(hatch, { x: 2, y: 2 }, 0.1).tier).toBe(2)
+    expect(proximity(hatch, { x: 6, y: 2 }, 0.1)).toEqual({ tier: 1, d: 0, a: 60 })
+  })
+
+  it('holes of a hatch come with its outline; an island beside it does not make holes', () => {
+    expect(quantityOf(hatch)).toMatchObject({ area: 60, outline: L, holes: [hole] })
+    const island = hole.map(q => ({ x: q.x + 20, y: q.y }))
+    expect(quantityOf({ ...hatch, loops: [L, island] }).holes).toBeUndefined()
+  })
+
+  it('highlighting draws every loop closed', () => {
+    const s = strokesOf([hatch])
+    expect(s).toHaveLength(2)
+    expect(s[1]).toEqual([...hole, hole[0]])
   })
 })

@@ -513,14 +513,17 @@ async function objectStep(ctx: ToolContext, token: ToolToken, g: DimensionGroup)
     ctx.status(t(areaLike ? 'tool.noQuantity.area' : 'tool.noQuantity.length', { obj: describe(o) }), 'warn')
     return 'continue'
   }
-  const dup = ctx.store.findLineWithObject(g.id, o.path)
+  // one part of an object (a hatch in parts, a piece cut by a clip): the other parts can still be measured
+  const dup = ctx.store.findLineWithObject(g.id, o.path, o.partial ? q.outline : undefined)
   if (dup) {
     ctx.status(t('tool.alreadyMeasured'), 'warn')
     selectByTool(ctx, { selectedLineIds: [dup.id] })
     return 'continue'
   }
   if (refusedNotToScale(ctx, sheet, q.outline, o.viewportId)) return 'continue'
-  const line = ctx.store.addLine({ groupId: g.id, ...sheet, method: 'object', points: q.outline, rawValue: raw, objects: [objectRef(o)] })
+  // the holes of a hatch are shown as its cut-outs; the value stays the hatch's own area
+  const holes = areaLike && q.holes ? { cutouts: q.holes, cutArea: q.holes.reduce((s, h) => s + polygonArea(h), 0) } : {}
+  const line = ctx.store.addLine({ groupId: g.id, ...sheet, method: 'object', points: q.outline, rawValue: raw, objects: [objectRef(o)], ...holes })
   selectByTool(ctx, { selectedLineIds: [line.id] })
   const note = regionNote(ctx, line, sheet, o.viewportId)
   ctx.status(`${describe(o)}: ${fmt(line.value)} ${unitOf(g)} → «${groupName(g)}»${note.text}`, note.kind)
@@ -916,7 +919,9 @@ export const cutoutTool: Tool = {
         ctx.session.setPreview({ points: [], color: CUT_COLOR })
         const onMove = hoverPicker(ctx, false, o => {
           const q = quantityOf(o.geometry)
-          return q.closed && q.area ? `${describe(o)}: −${fmt(toProjectUnits('area', q.area, ctx.store.scaleFor(sheet.drawingId, sheet.layoutId, q.outline).mpu))} ${t('unit.area')}` : t('tool.hover.noArea', { obj: describe(o) })
+          // the cut is the outline: a hatch's holes are cut too
+          const cut = q.holes ? polygonArea(q.outline) : q.area
+          return q.closed && cut ? `${describe(o)}: −${fmt(toProjectUnits('area', cut, ctx.store.scaleFor(sheet.drawingId, sheet.layoutId, q.outline).mpu))} ${t('unit.area')}` : t('tool.hover.noArea', { obj: describe(o) })
         })
         const r = await ctx.engine.getPoint({ prompt: t('tool.prompt.object'), onMove, noSnap: true })
         if (token.cancelled || r.kind !== 'point') return

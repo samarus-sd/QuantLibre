@@ -38,7 +38,7 @@ import {
   type SheetScale,
   type ZoneCategory
 } from './model'
-import { type Box, polygonArea, polylineLength } from './geometry'
+import { type Box, polygonArea, polylineLength, sameOutline } from './geometry'
 import { cutShape, overlapsWithArea, type Shape, shapeArea, unionShapes } from './polygons'
 import { cutoutsTake, isDim, lineShapes, netAreaRaw, normDim } from './derived'
 import { type Clip, moveClip } from './clipboard'
@@ -419,10 +419,16 @@ export class ProjectStore {
     return quantityOf(this._p)(l)
   }
 
-  /** Count lines already holding this object path in a group (duplicate protection for count by click). */
-  findLineWithObject(groupId: string, path: string[]): MeasureLine | undefined {
+  /**
+   * A line of a group already holding this object path (duplicate protection for measuring by click). With
+   * `outline` — the object is measured a part at a time (a hatch in parts, pieces cut by a clip): only a line
+   * whose points are this outline is the same part.
+   */
+  findLineWithObject(groupId: string, path: string[], outline?: readonly Pt[]): MeasureLine | undefined {
     const key = path.join('/')
-    return this._p.lines.find(l => l.groupId === groupId && l.objects?.some(o => o.path.join('/') === key))
+    return this._p.lines.find(
+      l => l.groupId === groupId && l.objects?.some(o => o.path.join('/') === key) && (!outline || sameOutline(l.points, outline))
+    )
   }
 
   // ------------------------------------------------------------------ commands

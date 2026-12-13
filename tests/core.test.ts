@@ -131,6 +131,17 @@ describe('project store', () => {
     expect(st.findLineWithObject(g.id, ['A1', 'B2'])).toBeTruthy()
     expect(st.findLineWithObject(g.id, ['A1'])).toBeUndefined()
   })
+
+  it('an object measured a part at a time: only the same part is a duplicate', () => {
+    const { st, d } = setup()
+    const g = st.addGroup('area')
+    const left = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }]
+    const right = [{ x: 20, y: 0 }, { x: 24, y: 0 }, { x: 24, y: 4 }, { x: 20, y: 4 }]
+    st.addLine({ groupId: g.id, drawingId: d.id, layoutId: 'M', layoutName: 'M', method: 'object', points: left, rawValue: 100, objects: [{ path: ['H1'], type: 'Hatch' }] })
+    expect(st.findLineWithObject(g.id, ['H1'], left.map(p => ({ x: p.x + 1e-9, y: p.y })))).toBeTruthy()
+    expect(st.findLineWithObject(g.id, ['H1'], right)).toBeUndefined()
+    expect(st.findLineWithObject(g.id, ['H1'])).toBeTruthy()
+  })
 })
 
 describe('exchange', () => {

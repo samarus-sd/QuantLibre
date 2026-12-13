@@ -5,6 +5,7 @@ import {
   bulgePolylineArea,
   bulgePolylineLength,
   circlePoints,
+  regionParts,
   tessellateBulgePolyline,
   type Box, arcSweep } from '../core/geometry'
 import type { Pt } from '../core/model'
@@ -16,6 +17,8 @@ export interface ObjectQuantity {
   /** Outline for drawing/highlighting, in layout coordinates. */
   outline: Pt[]
   closed: boolean
+  /** Holes of a hatch inside its outline: its area is the outline less them. */
+  holes?: Pt[][]
 }
 
 export function quantityOf(g: CadGeometry): ObjectQuantity {
@@ -49,8 +52,13 @@ export function quantityOf(g: CadGeometry): ObjectQuantity {
       }
       return { length: arcLength(g.radius, g.start, g.end), outline, closed: false }
     }
-    case 'region':
-      return { area: g.area, outline: g.loops[0] ?? [], closed: true }
+    case 'region': {
+      // one part: its outer ring with the holes in it; several (islands side by side): the largest ring as the outline
+      const parts = g.parts ?? regionParts(g.loops)
+      if (parts.length !== 1) return { area: g.area, outline: g.loops[0] ?? [], closed: true }
+      const holes = parts[0].holes.map(i => g.loops[i])
+      return { area: g.area, outline: g.loops[parts[0].outer] ?? [], closed: true, ...(holes.length ? { holes } : {}) }
+    }
     case 'dimension':
       // QS often takes a length straight from the dimension: its measured value is the length
       return { length: g.value !== undefined && g.value > 0 ? g.value : undefined, outline: boxPts(g.box), closed: true }
@@ -78,10 +86,13 @@ const samePt = (a: Pt, b: Pt) => Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.
 
 /** Linework of an object for highlighting, in layout coordinates; closed outlines end at their start. */
 export function strokesOf(gs: readonly CadGeometry[]): Pt[][] {
+  const close = (o: Pt[]) => (o.length > 2 ? [...o, o[0]] : o)
   return gs
-    .map(g => {
+    .flatMap(g => {
+      // a hatch or region: every loop of it, the holes too
+      if (g.kind === 'region') return g.loops.map(close)
       const q = quantityOf(g)
-      return q.closed && q.outline.length > 2 ? [...q.outline, q.outline[0]] : q.outline
+      return [q.closed ? close(q.outline) : q.outline]
     })
     .filter(s => s.length > 1)
 }

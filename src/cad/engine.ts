@@ -1,7 +1,7 @@
 // CAD engine boundary. The application talks to drawings ONLY through this interface,
 // so the engine (parser + renderer) can be replaced: mlightcad today, another
 // WebAssembly engine tomorrow, a closed-source component next to the open-source app, etc.
-import type { Box, BulgeVertex } from '../core/geometry'
+import type { Box, BulgeVertex, RingPart } from '../core/geometry'
 import type { Pt } from '../core/model'
 import type { DrawingDigest } from '../core/revisions'
 
@@ -46,7 +46,8 @@ export type CadGeometry =
   | { kind: 'curve'; vertices: BulgeVertex[]; closed: boolean }
   | { kind: 'circle'; center: Pt; radius: number }
   | { kind: 'arc'; center: Pt; radius: number; start: number; end: number }
-  | { kind: 'region'; loops: Pt[][]; area: number } // hatch, region: area from the engine
+  /** A hatch or region: its rings and area (from the engine); `parts` — the rings sorted into outer rings and holes. */
+  | { kind: 'region'; loops: Pt[][]; area: number; parts?: RingPart[] }
   | { kind: 'block'; insert: Pt; box: Box }
   /** A dimension: its measured value (drawing units), as shown in its text. */
   | { kind: 'dimension'; value?: number; box: Box }
@@ -65,6 +66,11 @@ export interface PickedObject {
   layer: string
   blockName?: string
   geometry: CadGeometry
+  /**
+   * The geometry is a part of the object, not all of it: one part of a hatch made of several, or one shown piece
+   * of an object cut by a clipped block reference. Other parts of the same object have the same path.
+   */
+  partial?: boolean
   /** True if picked through a paper-space viewport (geometry already mapped to paper). */
   viaViewport?: boolean
   /** The viewport it was picked through (its handle). */

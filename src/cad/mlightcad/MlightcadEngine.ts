@@ -23,6 +23,7 @@ import {
   AcDbAlignedDimension,
   AcDbArc,
   AcDbBlockReference,
+  acdbBuildSpatialClipUserData,
   AcDbCircle,
   AcDbDimension,
   AcDbDynBlockReference,
@@ -46,7 +47,7 @@ import {
 } from '@mlightcad/data-model'
 
 import { type Affine, apply, compose, fromMatrix4, IDENTITY } from '../../core/affine'
-import { arcAnglesThrough, arcSweep, type Box, type BulgeVertex, circlePoints, similarityOf, tessellateBulgePolyline } from '../../core/geometry'
+import { arcAnglesThrough, arcSweep, type Box, type BulgeVertex, circlePoints, polygonArea, regionParts, type RingPart, similarityOf, tessellateBulgePolyline, uniqueRings } from '../../core/geometry'
 import type { Pt } from '../../core/model'
 import type {
   BlockCountOptions,
@@ -86,6 +87,8 @@ import { dropPrefetched, prefetchParse, registerDwgParser, setParsedListener, ty
 import { cacheInfo, clearParsed } from './parseCache'
 import { drawingDigest, paperViewport } from './digest'
 import { proximity } from './proximity'
+import { clipGeometry, pickedPart } from './clipGeometry'
+import { type ClipRegion, mapRegion, visibleIn } from '../../core/clip'
 import type { DrawingDigest } from '../../core/revisions'
 import { parseTypedPoint } from '../../core/typedPoint'
 import { chooseSnap, intersectionsNear, type SnapGeom, type SnapKind, type SnapPoint, snapPointsFrom, snapPointsOf } from '../../core/snap'
@@ -1099,11 +1102,15 @@ export class MlightcadEngine implements CadEngine {
       if (!c.leaf || c.leaf instanceof AcDbBlockReference) continue
       const xf = c.chain.length ? c.chain[c.chain.length - 1].xf : undefined
       // geometry in the coordinates of the active layout (mapped through the viewport if needed)
-      const g = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, c.map)
-      if (!g || (g.kind !== 'curve' && g.kind !== 'circle' && g.kind !== 'arc')) continue
-      geoms.push(g)
-      points.push(...snapPointsOf(g, kinds, p))
-      if (base) points.push(...snapPointsFrom(g, base, kinds))
+      const whole = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, c.map)
+      if (!whole || (whole.kind !== 'curve' && whole.kind !== 'circle' && whole.kind !== 'arc')) continue
+      // only what is shown of it inside clipped block references (XCLIP)
+      for (const g of clipGeometry(whole, regionsOf(c.chain, c.map))) {
+        if (g.kind !== 'curve' && g.kind !== 'circle' && g.kind !== 'arc') continue
+        geoms.push(g)
+        points.push(...snapPointsOf(g, kinds, p))
+        if (base) points.push(...snapPointsFrom(g, base, kinds))
+      }
     }
     if (kinds.has('intersection') && geoms.length > 1) points.push(...intersectionsNear(geoms, p, tol))
     const best = chooseSnap(points, p, tol)
@@ -1606,7 +1613,8 @@ export class MlightcadEngine implements CadEngine {
       }
       if (!children.length) cands.push({ ent, chain: [top], at: local, local, map, viewportId })
     }
-    return cands
+    // a clipped block reference (XCLIP) shows nothing outside its boundary: what lies there is not under the cursor
+    return cands.filter(c => shownThrough(c.chain, c.local))
   }
 
   private rankAndChoose(cands: Candidate[], _p: Pt, opts: PickOptions): PickedObject | null {
@@ -1622,11 +1630,14 @@ export class MlightcadEngine implements CadEngine {
       if (seen.has(key)) continue
       seen.add(key)
       const xf = c.chain.length ? c.chain[c.chain.length - 1].xf : undefined
-      const geo = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, undefined)
-      if (!geo) continue
+      const whole = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, undefined)
+      if (!whole) continue
       // aperture in the coordinates of the hit (model space when picked through a viewport)
       const k = c.map ? Math.hypot(c.map({ x: c.local.x + 1, y: c.local.y }).x - c.map(c.local).x, c.map({ x: c.local.x + 1, y: c.local.y }).y - c.map(c.local).y) : 1
       const tol = ((opts.radiusPx ?? 6) * wpp) / (k || 1)
+      // ranked by what is shown of it (a clipped block reference) and by the part of a hatch under the cursor
+      const geo = pickedPart(whole, regionsOf(c.chain), c.local, tol)
+      if (!geo) continue
       const solid = c.leaf instanceof AcDb3dSolid || c.leaf instanceof AcDbRegion || c.leaf instanceof AcDbSurface
       scored.push({ c, leaf: c.leaf, xf, ...proximity(geo, c.local, tol, solid) })
     }
@@ -1683,7 +1694,9 @@ export class MlightcadEngine implements CadEngine {
           }
       } else {
         const s = o.s
-        const geo = this.geometryOf(s.leaf, s.xf ? q => apply(s.xf!, q) : undefined, c.map)
+        const whole = this.geometryOf(s.leaf, s.xf ? q => apply(s.xf!, q) : undefined, c.map)
+        // what a click takes: the shown piece under the cursor, the part of a hatch under it
+        const geo = whole && pickedPart(whole, regionsOf(c.chain, c.map), c.map ? c.map(c.local) : c.local, (opts.radiusPx ?? 6) * wpp)
         if (geo) {
           const blocks = c.chain.map(l => l.ref.blockName)
           return {
@@ -1691,6 +1704,7 @@ export class MlightcadEngine implements CadEngine {
             type: s.leaf.type,
             layer: s.leaf.layer,
             geometry: geo,
+            ...(geo !== whole ? { partial: true } : {}),
             viaViewport: !!c.map,
             viewportId: c.viewportId,
             container: blocks.length ? blocks[blocks.length - 1] : undefined,
@@ -1867,8 +1881,10 @@ export class MlightcadEngine implements CadEngine {
       return { kind: 'curve', vertices: pts, closed: false }
     }
     if (e instanceof AcDbHatch) {
-      const box = boxFrom(e, T)
       const scale = xf || map ? areaScale(T) : 1
+      const own = hatchLoops(e)
+      if (own) return { kind: 'region', loops: own.loops.map(l => l.map(T)), area: e.area * scale, parts: own.parts }
+      const box = boxFrom(e, T)
       return { kind: 'region', loops: box ? [boxLoop(box)] : [], area: e.area * scale }
     }
     if (e instanceof AcDbBlockReference) {
@@ -1924,32 +1940,39 @@ export class MlightcadEngine implements CadEngine {
     const map = vp?.map
     // down the chain of inserts: the transform of the parent of the last object
     let xf: Affine = IDENTITY
+    // clip boundaries of the clipped block references on the way (XCLIP), on the active layout
+    const M = (a: Affine) => (q: Pt) => (map ? map(apply(a, q)) : apply(a, q))
+    const regions: ClipRegion[] = []
     for (let i = 1; i < path.length; i++) {
       if (!(ent instanceof AcDbBlockReference)) return null
       xf = compose(xf, fromMatrix4(ent.blockTransform.elements))
+      const r = clipOf(ent)
+      if (r) regions.push(mapRegion(r, M(xf)))
       const next = bt.getEntityById(path[i])
       if (!next) return null
       ent = next
     }
     const out: CadGeometry[] = []
-    const add = (e: AcDbEntity, exf: Affine, depth: number) => {
+    const add = (e: AcDbEntity, exf: Affine, depth: number, regs: readonly ClipRegion[]) => {
       if (out.length >= MAX_OBJECT_PARTS || depth > MAX_NESTING) return
       if (e instanceof AcDbBlockReference) {
         const btr = e.blockTableRecord
         if (!btr) return
         const bxf = fromMatrix4(e.blockTransform.elements)
+        const own = clipOf(e)
         // a MINSERT is all its copies (rows × columns, offsets in the parent's coordinates)
         for (const off of arrayOffsets(e)) {
           const cxf = compose(exf, compose([1, 0, 0, 1, off.x, off.y], bxf))
-          for (const x of btr.newIterator()) add(x, cxf, depth + 1)
+          const inner = own ? [...regs, mapRegion(own, M(cxf))] : regs
+          for (const x of btr.newIterator()) add(x, cxf, depth + 1, inner)
         }
         return
       }
       const g = this.geometryOf(e, exf === IDENTITY ? undefined : q => apply(exf, q), map)
       // inside a block only the linework: texts, hatches and the like would show as boxes
-      if (g && (depth === 0 || g.kind === 'curve' || g.kind === 'circle' || g.kind === 'arc')) out.push(g)
+      if (g && (depth === 0 || g.kind === 'curve' || g.kind === 'circle' || g.kind === 'arc')) out.push(...clipGeometry(g, regs))
     }
-    add(ent, xf, 0)
+    add(ent, xf, 0, regions)
     if (!out.length) return null
     if (!(ent instanceof AcDbBlockReference)) return { parts: out }
     const insert = apply(xf, ent.position)
@@ -2041,9 +2064,42 @@ export class MlightcadEngine implements CadEngine {
           const eff = effLayer(e, parent)
           if (visibleOnly && !shown(eff)) continue
           if (matches(e)) n += arrayMultiplier(e)
-          else if (e.blockTableRecord) n += arrayMultiplier(e) * inside(e.blockTableRecord.objectId, depth + 1, eff, visibleOnly)
+          else n += within(e, depth + 1, eff, visibleOnly)
         }
       memo.set(key, n)
+      return n
+    }
+    // occurrences inside one reference `e` (all its copies), through its clip (XCLIP) and those around it (`outer`:
+    // the transform from the coordinates of the block holding `e` to the boundaries, and the boundaries): a clipped
+    // reference counts what its boundary shows, by insertion point, so it is walked, not taken from the memo
+    const within = (e: AcDbBlockReference, depth: number, parent: string, visibleOnly: boolean, outer?: { xf: Affine; regs: ClipRegion[] }): number => {
+      const child = e.blockTableRecord
+      if (!child) return 0
+      const own = clipOf(e)
+      if (!own && !outer) return arrayMultiplier(e) * inside(child.objectId, depth, parent, visibleOnly)
+      const bxf = fromMatrix4(e.blockTransform.elements)
+      let n = 0
+      for (const off of arrayOffsets(e)) {
+        const local = compose([1, 0, 0, 1, off.x, off.y], bxf)
+        const xf = outer ? compose(outer.xf, local) : local
+        const regs = own ? [...(outer?.regs ?? []), mapRegion(own, q => apply(xf, q))] : outer!.regs
+        n += insideClipped(child.objectId, depth, parent, visibleOnly, xf, regs)
+      }
+      return n
+    }
+    const insideClipped = (btrId: string, depth: number, parent: string, visibleOnly: boolean, xf: Affine, regs: ClipRegion[]): number => {
+      if (depth > MAX_NESTING) return 0
+      const btr = db.tables.blockTable.getIdAt(btrId)
+      let n = 0
+      if (btr)
+        for (const e of btr.newIterator()) {
+          if (!(e instanceof AcDbBlockReference)) continue
+          const eff = effLayer(e, parent)
+          if (visibleOnly && !shown(eff)) continue
+          if (matches(e)) {
+            for (const off of arrayOffsets(e)) if (visibleIn(apply(xf, { x: e.position.x + off.x, y: e.position.y + off.y }), regs)) n++
+          } else n += within(e, depth + 1, eff, visibleOnly, { xf, regs })
+        }
       return n
     }
     const visibleOnly = !opts.allLayers
@@ -2059,7 +2115,7 @@ export class MlightcadEngine implements CadEngine {
       return null
     }
     // walk with composed transforms to outline every occurrence on the active layout
-    const walk = (btrId: string, xf: Affine, path: string[], depth: number, outline: boolean, parent: string | undefined, inModel = false) => {
+    const walk = (btrId: string, xf: Affine, path: string[], depth: number, outline: boolean, parent: string | undefined, inModel = false, regs: readonly ClipRegion[] = []) => {
       const btr = db.tables.blockTable.getIdAt(btrId)
       if (!btr || depth > MAX_NESTING) return
       for (const e of btr.newIterator()) {
@@ -2071,7 +2127,7 @@ export class MlightcadEngine implements CadEngine {
             all += arrayMultiplier(e)
             if (visible) count += arrayMultiplier(e)
           }
-          if (visible && outline && instances.length < MAX_OUTLINES) {
+          if (visible && outline && instances.length < MAX_OUTLINES && arrayOffsets(e).some(off => visibleIn(apply(xf, { x: e.position.x + off.x, y: e.position.y + off.y }), regs))) {
             const o = outlineOf(e, xf, inModel)
             if (o?.geo)
               instances.push({ path: [...path, e.objectId], type: e.type, layer: e.layer, blockName: e.blockName, geometry: o.geo, ...(o.viewportId ? { viaViewport: true, viewportId: o.viewportId } : {}) })
@@ -2079,13 +2135,17 @@ export class MlightcadEngine implements CadEngine {
         } else if (e.blockTableRecord) {
           const childId = e.blockTableRecord.objectId
           if (depth === 0) {
-            all += arrayMultiplier(e) * inside(childId, 1, eff, false)
+            all += within(e, 1, eff, false)
             if (!visible) continue
           } else if (!visible) continue
-          const n = inside(childId, depth + 1, eff, visibleOnly)
+          const n = within(e, depth + 1, eff, visibleOnly)
           if (!n) continue
-          if (depth === 0) count += arrayMultiplier(e) * n
-          if (outline && instances.length < MAX_OUTLINES) walk(childId, compose(xf, fromMatrix4(e.blockTransform.elements)), [...path, e.objectId], depth + 1, outline, eff, inModel)
+          if (depth === 0) count += n
+          if (outline && instances.length < MAX_OUTLINES) {
+            const cxf = compose(xf, fromMatrix4(e.blockTransform.elements))
+            const own = clipOf(e)
+            walk(childId, cxf, [...path, e.objectId], depth + 1, outline, eff, inModel, own ? [...regs, mapRegion(own, q => apply(cxf, q))] : regs)
+          }
         }
       }
     }
@@ -2107,7 +2167,7 @@ export class MlightcadEngine implements CadEngine {
       }
       count = 0
       all = 0
-      const walkIn = (btrId: string, xf: Affine, depth: number, parent: string | undefined, visible: boolean, place: (q: Pt) => Pt | undefined) => {
+      const walkIn = (btrId: string, xf: Affine, depth: number, parent: string | undefined, visible: boolean, place: (q: Pt) => Pt | undefined, regs: readonly ClipRegion[] = []) => {
         const btr = db.tables.blockTable.getIdAt(btrId)
         if (!btr || depth > MAX_NESTING) return
         for (const e of btr.newIterator()) {
@@ -2121,12 +2181,17 @@ export class MlightcadEngine implements CadEngine {
           const bt = hit ? undefined : fromMatrix4(e.blockTransform.elements)
           for (const off of arrayOffsets(e)) {
             if (hit) {
-              const q = place(apply(xf, { x: e.position.x + off.x, y: e.position.y + off.y }))
+              const w = apply(xf, { x: e.position.x + off.x, y: e.position.y + off.y })
+              const q = visibleIn(w, regs) ? place(w) : undefined
               if (q && inBox(q)) {
                 all++
                 if (vis) count++
               }
-            } else walkIn(childId!, compose(xf, compose([1, 0, 0, 1, off.x, off.y], bt!)), depth + 1, eff, vis, place)
+            } else {
+              const cxf = compose(xf, compose([1, 0, 0, 1, off.x, off.y], bt!))
+              const own = clipOf(e)
+              walkIn(childId!, cxf, depth + 1, eff, vis, place, own ? [...regs, mapRegion(own, q => apply(cxf, q))] : regs)
+            }
           }
         }
       }
@@ -2152,7 +2217,7 @@ export class MlightcadEngine implements CadEngine {
     const out: LineworkPart[] = []
     const touches = (b: Box | null) => !!b && b.minX <= box.maxX && b.maxX >= box.minX && b.minY <= box.maxY && b.maxY >= box.minY
     // `map` — model → sheet through a viewport, whose frame `clip` is
-    const walk = (btr: NonNullable<typeof space>, xf: Affine | undefined, depth: number, parent: string | undefined, map?: (q: Pt) => Pt, clip?: Box) => {
+    const walk = (btr: NonNullable<typeof space>, xf: Affine | undefined, depth: number, parent: string | undefined, map?: (q: Pt) => Pt, clip?: Box, regs: readonly ClipRegion[] = []) => {
       if (depth > MAX_NESTING) return
       const X = xf ? (q: Pt) => apply(xf, q) : undefined
       const T = X && map ? (q: Pt) => map(X(q)) : (X ?? map ?? ((q: Pt) => q))
@@ -2163,14 +2228,18 @@ export class MlightcadEngine implements CadEngine {
         if (e instanceof AcDbBlockReference) {
           const child = e.blockTableRecord
           if (!child || !touches(boxFrom(e, T))) continue
-          walk(child, compose(xf ?? IDENTITY, fromMatrix4(e.blockTransform.elements)), depth + 1, eff, map, clip)
+          const cxf = compose(xf ?? IDENTITY, fromMatrix4(e.blockTransform.elements))
+          // a clipped block reference (XCLIP) bounds only the part of its block that is shown
+          const own = clipOf(e)
+          const inner = own ? [...regs, mapRegion(own, q => (map ? map(apply(cxf, q)) : apply(cxf, q)))] : regs
+          walk(child, cxf, depth + 1, eff, map, clip, inner)
           continue
         }
         if (only && !only.has(eff.toLowerCase())) continue
         if (!(e instanceof AcDbLine || e instanceof AcDbPolyline || e instanceof AcDb2dPolyline || e instanceof AcDbArc || e instanceof AcDbCircle)) continue
         if (!touches(boxFrom(e, T))) continue
         const g = this.geometryOf(e, X, map)
-        if (g && (g.kind === 'curve' || g.kind === 'arc' || g.kind === 'circle')) out.push(clip ? { geo: g, clip } : { geo: g })
+        if (g && (g.kind === 'curve' || g.kind === 'arc' || g.kind === 'circle')) for (const piece of clipGeometry(g, regs)) out.push(clip ? { geo: piece, clip } : { geo: piece })
       }
     }
     walk(space, undefined, 0, undefined)
@@ -2191,6 +2260,45 @@ export class MlightcadEngine implements CadEngine {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/**
+ * Clip boundary of a block reference (XCLIP: an enabled spatial filter) in the coordinates of its block, or
+ * undefined. Cached: the viewer does not edit drawings.
+ */
+let clipCache = new WeakMap<AcDbBlockReference, ClipRegion | null>()
+function clipOf(e: AcDbBlockReference): ClipRegion | undefined {
+  let c = clipCache.get(e)
+  if (c === undefined) {
+    c = null
+    try {
+      const u = acdbBuildSpatialClipUserData(e)
+      if (u && u.points.length >= 3) c = { polygon: u.points.map(q => ({ x: q.x, y: q.y })), inverted: !!u.inverted }
+    } catch {
+      c = null
+    }
+    clipCache.set(e, c)
+  }
+  return c ?? undefined
+}
+
+/** Clip boundaries of a chain of block references, in the coordinates of its top (or through `map`). */
+function regionsOf(chain: readonly ChainLink[], map?: (q: Pt) => Pt): ClipRegion[] {
+  const out: ClipRegion[] = []
+  for (const l of chain) {
+    const r = clipOf(l.ref)
+    if (r) out.push(mapRegion(r, q => (map ? map(apply(l.xf, q)) : apply(l.xf, q))))
+  }
+  return out
+}
+
+/** Is point `p` (in the coordinates of the chain's top) shown through the clips of a chain of block references? */
+function shownThrough(chain: readonly ChainLink[], p: Pt): boolean {
+  for (const l of chain) {
+    const r = clipOf(l.ref)
+    if (r && !visibleIn(p, [mapRegion(r, q => apply(l.xf, q))])) return false
+  }
+  return true
+}
 
 /** MINSERT (`AcDbMInsertBlock` since data-model 1.16): a block reference with rows × columns stands for that many copies. */
 function arrayMultiplier(e: AcDbBlockReference): number {
@@ -2322,6 +2430,53 @@ function boxFrom(e: AcDbEntity, T: (p: Pt) => Pt): Box | null {
     maxX: Math.max(...pts.map(p => p.x)),
     maxY: Math.max(...pts.map(p => p.y))
   }
+}
+
+/** Most points of a hatch outline taken; a heavier one (a fill traced from a PDF, say) keeps its box. */
+const MAX_HATCH_POINTS = 20_000
+/** Points per arc or ellipse edge of a hatch boundary. */
+const HATCH_ARC_POINTS = 32
+
+/**
+ * Boundary loops of a hatch in layout coordinates, the largest first (the outline a measurement takes);
+ * empty when they cannot be read, the hatch is not in the drawing plane or has too many points.
+ */
+function hatchLoops(e: AcDbHatch): { loops: Pt[][]; parts: RingPart[] } | undefined {
+  let c = hatchCache.get(e)
+  if (c === undefined) hatchCache.set(e, (c = readHatchLoops(e) ?? null))
+  return c ?? undefined
+}
+/** Rings of hatches in their own coordinates, sorted, with their parts: read once (picking runs on every mouse move). */
+let hatchCache = new WeakMap<AcDbHatch, { loops: Pt[][]; parts: RingPart[] } | null>()
+function readHatchLoops(e: AcDbHatch): { loops: Pt[][]; parts: RingPart[] } | undefined {
+  // loops are in the hatch's object coordinates: in the plane they are world x, y; seen from below x is mirrored
+  let nz = 1
+  try {
+    nz = e.normal.z
+  } catch {
+    nz = 1
+  }
+  const flip = nz < 0 ? -1 : 1
+  if (Math.abs(Math.abs(nz) - 1) > 1e-9) return undefined
+  const out: Pt[][] = []
+  let total = 0
+  try {
+    for (const l of e.loops) {
+      const pts = l.getPoints(HATCH_ARC_POINTS).map(q => ({ x: flip * q.x, y: q.y }))
+      const last = pts[pts.length - 1]
+      if (pts.length > 1 && Math.hypot(last.x - pts[0].x, last.y - pts[0].y) < 1e-9) pts.pop()
+      if (pts.length < 3 || !pts.every(q => Number.isFinite(q.x) && Number.isFinite(q.y))) continue
+      total += pts.length
+      if (total > MAX_HATCH_POINTS) return undefined
+      out.push(pts)
+    }
+  } catch {
+    return undefined
+  }
+  if (!out.length) return undefined
+  // a boundary written twice is one (otherwise even-odd takes its inside as outside)
+  const loops = uniqueRings(out.map(l => ({ l, a: polygonArea(l) })).sort((a, b) => b.a - a.a).map(x => x.l))
+  return { loops, parts: regionParts(loops) }
 }
 
 function boxLoop(b: Box): Pt[] {
