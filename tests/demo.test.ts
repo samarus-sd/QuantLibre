@@ -36,4 +36,19 @@ describe('demo project', () => {
     const total = calcFor(p).total()
     expect(total).toBeGreaterThan(0)
   })
+
+  it('counts by object: the drawing highlights the counted objects, not markers', async () => {
+    const p = projectFromJson((await readPackage(await demoBytes())).projectJson)
+    const counts = new Set(p.groups.filter(g => g.kind === 'count').map(g => g.id))
+    const lines = p.lines.filter(l => counts.has(l.groupId) && l.method !== 'manual')
+    expect(lines.length).toBeGreaterThan(100)
+    // what the drawing looks the object up by: the path of one counted object, the block of "all such blocks"
+    const found = (l: (typeof lines)[number]) => {
+      const ref = l.objects?.[0]
+      if (l.method === 'count') return !!ref?.path.length && l.points.length === 1
+      if (l.method === 'count-same') return !!ref?.blockName
+      return false
+    }
+    expect(lines.filter(l => !found(l)).map(l => `${l.method} ${l.id}`)).toEqual([])
+  })
 })

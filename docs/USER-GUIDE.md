@@ -261,7 +261,7 @@ Callouts appear only under the cursor (a few pixels around a line or marker are 
 
 ### Count markers
 
-A count group is drawn on the sheet as markers. Choose the shape (Circle, Square, Triangle, Diamond, Cross, X mark, Star, Hexagon) and the size (6–40 px) in the group window or with **Marker** (Measure tab).
+A count without an object to show (a count by points, an object no longer found) is marked on the sheet by a marker. Markers are shown while you count; otherwise only for the selected measurements, the one under the cursor, counts that have a label (**Labels** on) and counts a new revision touched, so the drawing stays clean (pointing at the place of a count still shows its marker and callout). An older revision is shown by markers, as it was counted. On the current drawing, counted objects are shown as themselves. Choose the shape (Circle, Square, Triangle, Diamond, Cross, X mark, Star, Hexagon) and the size (6–40 px) in the group window or with **Marker** (Measure tab).
 
 ### Folders
 

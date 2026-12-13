@@ -241,11 +241,23 @@ export class Overlay {
     const rank = (l: MeasureLine) => (l.id === hoverId ? 2 : Number(isLit(l.groupId)))
     lines.sort((a, b) => rank(a) - rank(b))
     if (wa) this.clipTo(wa, toS)
+    // count markers clutter the drawing: all of them only while counting, otherwise those of the selected
+    // measurements, the one under the cursor, a count with a label over its marker and one a revision touched
+    // (its ring marks where it is); an older revision is shown without objects, so by its markers
+    const counting = s.tool === 'count-same' || (s.tool === 'measure' && this.store.group(s.activeGroupId ?? '')?.kind === 'count')
+    const markersOf = (l: MeasureLine, g: DimensionGroup) =>
+      counting ||
+      !!s.viewingRevisionId ||
+      selected.has(l.id) ||
+      l.id === hoverId ||
+      (this.labels.on && isLit(g.id)) ||
+      l.review === 'check' ||
+      l.review === 'invalid'
     for (const l of lines) {
       const g = this.store.group(l.groupId)
       if (!g) continue
       const state = !isLit(g.id) ? 'dim' : selected.has(l.id) ? 'selected' : l.id === hoverId ? 'hover' : lit ? 'lit' : 'normal'
-      this.drawLine(l, g, state, toS, counted.get(l.id))
+      this.drawLine(l, g, state, toS, counted.get(l.id), markersOf(l, g))
     }
     if (this.labels.on && !s.viewingRevisionId) this.drawLabels(lines, isLit, selected, hoverId, toS)
     // overlapping areas found by "Check overlaps": hatched red where they overlap
@@ -774,8 +786,9 @@ export class Overlay {
   /**
    * States: `dim` — outside the selected groups; `normal` — nothing selected; `lit` — in the selected
    * group / folder (thicker, with a glow); `hover` — under the cursor; `selected` — in the table.
+   * `markers` — draw a count's markers where no counted object stands for its point.
    */
-  private drawLine(l: MeasureLine, g: DimensionGroup, state: LineState, toS: (p: Pt) => Pt, counted?: CountedObjects): void {
+  private drawLine(l: MeasureLine, g: DimensionGroup, state: LineState, toS: (p: Pt) => Pt, counted?: CountedObjects, markers = true): void {
     const { color, kind } = g
     const ctx = this.ctx
     const pts = l.points.map(toS)
@@ -821,7 +834,7 @@ export class Overlay {
       const m = g.marker ?? DEFAULT_MARKER
       const k = { dim: 0.85, normal: 1, lit: 1.15, hover: 1.35, selected: 1.3 }[state]
       // a counted object is shown by itself (also while measuring); a marker only where no object is found
-      const marked = pts.filter((_, i) => !counted?.world[i])
+      const marked = markers ? pts.filter((_, i) => !counted?.world[i]) : []
       if (glow) {
         ctx.save()
         ctx.fillStyle = hexA(color, glow)
