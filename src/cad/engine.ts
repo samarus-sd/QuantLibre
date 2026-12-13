@@ -424,7 +424,7 @@ export interface CadEngine {
   setFontReplacements?(map: Record<string, string>): void
 
   /**
-   * 3D solids and regions (ACIS bodies) of the open drawing, its loaded xrefs included: how many, how many are
+   * 3D solids, regions and surfaces (ACIS bodies) of the open drawing, its loaded xrefs included: how many, how many are
    * drawn only as their bounding box, and how many are not drawn at all.
    */
   solidStats?(): SolidStats

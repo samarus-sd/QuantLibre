@@ -38,6 +38,7 @@ import {
   acdbOsnapModesToMask,
   AcDbPolyline,
   AcDbRegion,
+  AcDbSurface,
   AcDbViewport,
   AcGeBox2d,
   AcGePoint3d,
@@ -45,7 +46,7 @@ import {
 } from '@mlightcad/data-model'
 
 import { type Affine, apply, compose, fromMatrix4, IDENTITY } from '../../core/affine'
-import { arcAnglesThrough, arcSweep, type Box, type BulgeVertex, circlePoints, normAngle, pointInPolygon, similarityOf, pointSegmentDistance, polygonArea, tessellateBulgePolyline } from '../../core/geometry'
+import { arcAnglesThrough, arcSweep, type Box, type BulgeVertex, circlePoints, similarityOf, tessellateBulgePolyline } from '../../core/geometry'
 import type { Pt } from '../../core/model'
 import type {
   BlockCountOptions,
@@ -84,6 +85,7 @@ import { drawingKind, pdfPageName, PICTURE_SHEET_NAME } from '../../core/fileKin
 import { dropPrefetched, prefetchParse, registerDwgParser, setParsedListener, type ParsedXref } from './parsers'
 import { cacheInfo, clearParsed } from './parseCache'
 import { drawingDigest, paperViewport } from './digest'
+import { proximity } from './proximity'
 import type { DrawingDigest } from '../../core/revisions'
 import { parseTypedPoint } from '../../core/typedPoint'
 import { chooseSnap, intersectionsNear, type SnapGeom, type SnapKind, type SnapPoint, snapPointsFrom, snapPointsOf } from '../../core/snap'
@@ -206,7 +208,7 @@ function progressOf(e: AcDbProgressdEventArgs): OpenProgress {
 export class MlightcadEngine implements CadEngine {
   readonly info: CadEngineInfo = {
     name: 'mlightcad cad-simple-viewer',
-    version: '1.8.4',
+    version: '1.8.8',
     licenses: [
       { component: '@mlightcad/cad-simple-viewer, three-renderer, data-model', license: 'MIT' },
       { component: '@mlightcad/libredwg-web, libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
@@ -766,7 +768,8 @@ export class MlightcadEngine implements CadEngine {
             seen.add(btr.objectId)
             queue.push(btr)
           }
-        } else if (e instanceof AcDb3dSolid || e instanceof AcDbRegion) {
+        } else if (e instanceof AcDb3dSolid || e instanceof AcDbRegion || e instanceof AcDbSurface) {
+          // surfaces are objects of their own since data-model 1.16.20, before they were kept as unknown (ACIS_TYPES)
           st.total++
           // drawn as its edges, else as its bounding box (the mesh is not drawn in 2D); the fields are not public
           const g = e as unknown as { hasRenderableGeometry?: boolean; _wireframe?: ArrayLike<number> }
@@ -1624,7 +1627,8 @@ export class MlightcadEngine implements CadEngine {
       // aperture in the coordinates of the hit (model space when picked through a viewport)
       const k = c.map ? Math.hypot(c.map({ x: c.local.x + 1, y: c.local.y }).x - c.map(c.local).x, c.map({ x: c.local.x + 1, y: c.local.y }).y - c.map(c.local).y) : 1
       const tol = ((opts.radiusPx ?? 6) * wpp) / (k || 1)
-      scored.push({ c, leaf: c.leaf, xf, ...proximity(geo, c.local, tol) })
+      const solid = c.leaf instanceof AcDb3dSolid || c.leaf instanceof AcDbRegion || c.leaf instanceof AcDbSurface
+      scored.push({ c, leaf: c.leaf, xf, ...proximity(geo, c.local, tol, solid) })
     }
     scored.sort((x, y) => x.tier - y.tier || x.d - y.d || x.a - y.a)
 
@@ -2333,63 +2337,6 @@ function unionBox(a: Box | null, b: Box | null): Box | null {
   if (!a) return b
   if (!b) return a
   return { minX: Math.min(a.minX, b.minX), minY: Math.min(a.minY, b.minY), maxX: Math.max(a.maxX, b.maxX), maxY: Math.max(a.maxY, b.maxY) }
-}
-
-/**
- * How well a geometry matches the cursor: tier 0 — its curve passes within the aperture
- * (d = distance to it); tier 1 — the cursor is inside a closed shape (a = its area, smaller wins);
- * tier 2 — only nearby.
- */
-function proximity(g: CadGeometry, p: Pt, tol: number): { tier: number; d: number; a: number } {
-  const boxDist = (b: Box) => Math.hypot(Math.max(b.minX - p.x, 0, p.x - b.maxX), Math.max(b.minY - p.y, 0, p.y - b.maxY))
-  const boxArea = (b: Box) => (b.maxX - b.minX) * (b.maxY - b.minY)
-  switch (g.kind) {
-    case 'curve': {
-      const pts = tessellateBulgePolyline(g.vertices, g.closed)
-      let d = Infinity
-      const n = pts.length
-      for (let i = 0; i + 1 < n + (g.closed ? 1 : 0); i++) d = Math.min(d, pointSegmentDistance(p, pts[i], pts[(i + 1) % n]))
-      if (n === 1) d = Math.hypot(p.x - pts[0].x, p.y - pts[0].y)
-      if (d <= tol) return { tier: 0, d, a: 0 }
-      if (g.closed && n > 2 && pointInPolygon(p, pts)) return { tier: 1, d: 0, a: polygonArea(pts) }
-      return { tier: 2, d, a: 0 }
-    }
-    case 'circle': {
-      const r = Math.hypot(p.x - g.center.x, p.y - g.center.y)
-      const d = Math.abs(r - g.radius)
-      if (d <= tol) return { tier: 0, d, a: 0 }
-      return r < g.radius ? { tier: 1, d: 0, a: Math.PI * g.radius * g.radius } : { tier: 2, d, a: 0 }
-    }
-    case 'arc': {
-      const ang = Math.atan2(p.y - g.center.y, p.x - g.center.x)
-      const sweep = arcSweep(g.start, g.end)
-      const rel = normAngle(ang - g.start)
-      const onArc = rel <= sweep
-      const r = Math.hypot(p.x - g.center.x, p.y - g.center.y)
-      const end = (t: number) => Math.hypot(p.x - (g.center.x + g.radius * Math.cos(t)), p.y - (g.center.y + g.radius * Math.sin(t)))
-      const d = onArc ? Math.abs(r - g.radius) : Math.min(end(g.start), end(g.end))
-      return { tier: d <= tol ? 0 : 2, d, a: 0 }
-    }
-    case 'region': {
-      const b = boxOfLoops(g.loops)
-      if (!b) return { tier: 2, d: Infinity, a: 0 }
-      const d = boxDist(b)
-      return d === 0 ? { tier: 1, d: 0, a: g.area || boxArea(b) } : { tier: 2, d, a: 0 }
-    }
-    case 'dimension':
-    case 'block':
-    case 'other': {
-      // texts, dimensions, splines…: thin or small — near / on their box counts as on the object
-      const d = boxDist(g.box)
-      return d <= tol ? { tier: 0, d, a: boxArea(g.box) } : { tier: 2, d, a: 0 }
-    }
-  }
-}
-
-function boxOfLoops(loops: Pt[][]): Box | null {
-  let b: Box | null = null
-  for (const l of loops) for (const q of l) b = unionBox(b, { minX: q.x, minY: q.y, maxX: q.x, maxY: q.y })
-  return b
 }
 
 /** What the view rotation needs of mlightcad's layout view (its camera, flyTo) and the hook it adds. */

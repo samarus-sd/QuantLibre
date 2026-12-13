@@ -637,7 +637,7 @@ export const en = {
   'solids.noticeTitle': '{n, plural, one {# 3D solid is not shown as it is} other {# 3D solids are not shown as they are}}',
   'solids.approximate': '{n, plural, one {# drawn only as its bounding box} other {# drawn only as their bounding boxes}}',
   'solids.missing': '{n} not drawn',
-  'solids.noticeText': 'Of {total} 3D solids and regions in this drawing: {list}. Do not measure or snap on them; check against the source drawing.',
+  'solids.noticeText': 'Of {total} 3D solids, regions and surfaces in this drawing: {list}. Do not measure or snap on them; check against the source drawing.',
   'fonts.noticeTitle': '{n, plural, one {# font is missing} other {# fonts are missing}}',
   'fonts.noticeText': 'Texts are drawn with replacements: {list}. Sizes and widths may differ from the original. Choose replacements or load font files in Fonts (status bar).',
   'fonts.noticeItem': '{name} → {replacement}',

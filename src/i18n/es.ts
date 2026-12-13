@@ -626,7 +626,7 @@ export const es: Record<MessageKey, string> = {
   'solids.noticeTitle': '{n, plural, one {# sólido 3D no se muestra tal como es} other {# sólidos 3D no se muestran tal como son}}',
   'solids.approximate': '{n, plural, one {# dibujado solo como su caja envolvente} other {# dibujados solo como sus cajas envolventes}}',
   'solids.missing': '{n} sin dibujar',
-  'solids.noticeText': 'De {total} sólidos 3D y regiones de este dibujo: {list}. No mida ni use referencias sobre ellos; compruébelos en el dibujo original.',
+  'solids.noticeText': 'De {total} sólidos 3D, regiones y superficies de este dibujo: {list}. No mida ni use referencias sobre ellos; compruébelos en el dibujo original.',
   'fonts.noticeTitle': '{n, plural, one {Falta # fuente} other {Faltan # fuentes}}',
   'fonts.noticeText': 'Los textos se dibujan con sustitutas: {list}. Tamaños y anchos pueden diferir del original. Elija sustitutas o cargue archivos de fuente en Fuentes (barra de estado).',
   'fonts.noticeItem': '{name} → {replacement}',

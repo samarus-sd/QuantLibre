@@ -10,7 +10,7 @@ import { normalizeModel } from './ocs'
 import { markUnloadedXref } from './xref'
 
 /** Parser identity in cache keys: a new parser version (or a change of its patch) re-parses every drawing. */
-const PARSER_VERSION = 'libredwg-converter@3.16.17+xref/libredwg-web@0.9.10'
+const PARSER_VERSION = 'libredwg-converter@3.16.21+xref/libredwg-web@0.9.11'
 
 /**
  * A read-ahead (`prefetchParse`) not taken yet. Its result is in the cache (kept there until taken), or in `job`

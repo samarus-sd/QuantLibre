@@ -65,7 +65,7 @@ The application includes the following components under their own licenses:
 |---|---|---|
 | LibreDWG DWG parser: `@mlightcad/libredwg-web` (WebAssembly build of [LibreDWG](https://github.com/LibreDWG/libredwg)) and `@mlightcad/libredwg-converter` | GPL-3.0 | [libredwg-web](https://github.com/mlightcad/libredwg-web), [realdwg-web](https://github.com/mlightcad/realdwg-web) |
 | mlightcad viewer, renderer, data model, PDF and text components | MIT | [cad-viewer](https://github.com/mlightcad/cad-viewer), [realdwg-web](https://github.com/mlightcad/realdwg-web) |
-| `@mlightcad/emf-converter` | Apache-2.0 | npm |
+| `emf-converter` (OLE pictures), with its WebP decoder from libwebp and inflate from pako | Apache-2.0; libwebp BSD-3-Clause; pako MIT and Zlib | [emf-converter](https://github.com/ChristopherVR/emf-converter) |
 | PDF.js (`pdfjs-dist`, also inside the mlightcad PDF import component), with its JBIG2, OpenJPEG and QCMS decoders | Apache-2.0; decoders BSD | [pdf.js](https://github.com/mozilla/pdf.js) |
 | three.js, immer, fflate, lodash-es, pdf-lib, opentype.js, polygon-clipping, splaytree and their dependencies | MIT | npm |
 | idb | ISC | npm |

@@ -149,7 +149,7 @@ Besides DWG and DXF, a drawing can be a **PDF** file or a **picture** (PNG, JPEG
 - **Revisions** of a PDF or a picture are added as for a DWG, but they are not compared: every measurement of the drawing is marked to check (see [Revisions](#10-revisions)). A new revision must be a file of the same kind.
 - TIFF pictures are not supported: save the scan as PNG or PDF.
 
-**3D solids and regions.** Solids (ACIS bodies: 3D solids, regions, surfaces) are drawn by their edges when the drawing stores them, otherwise only as their bounding boxes, and a few cannot be drawn at all. When a drawing has such objects that are not drawn as they are, a message in the notification bell (top right of the drawing) says how many; do not measure or snap on them, check against the source drawing.
+**3D solids and regions.** Solids (ACIS bodies: 3D solids, regions, surfaces) are drawn by their edges when the drawing stores them, otherwise only as their bounding boxes, and a few cannot be drawn at all. When a drawing has such objects that are not drawn as they are, a message in the notification bell (bottom right of the drawing) says how many; do not measure or snap on them, check against the source drawing.
 
 ---
 
