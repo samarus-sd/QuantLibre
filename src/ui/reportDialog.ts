@@ -17,8 +17,15 @@ function load(): ReportOptions {
   }
 }
 
+/** What the Check panel finds now: said on top of the window, with a way to look at it before exporting. */
+export interface ReportChecks {
+  errors: number
+  warnings: number
+  open(): void
+}
+
 /** Asks for the report and its options; `save` gets them when the user confirms. */
-export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => void, kind?: ReportKind): void {
+export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => void, kind?: ReportKind, checks?: ReportChecks): void {
   const o = load()
   const hasWorkbook = !!p.workbook?.length
   if (kind) o.kind = kind
@@ -63,12 +70,24 @@ export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => v
     return h('label', { class: 'radiorow' + (off ? ' muted' : '') }, r, h('span', null, h('b', null, t(`report.kind.${k}`)), h('span', { class: 'muted' }, ` — ${off ? t('report.noWorkbook') : t(`report.kind.${k}.tip`)}`)))
   }
   renderOptions()
+  let dlg: HTMLDialogElement | undefined
+  const issues =
+    checks && (checks.errors || checks.warnings)
+      ? h(
+          'p',
+          { class: `report-checks${checks.errors ? ' err' : ''}` },
+          h('span', null, t('report.checks', { e: checks.errors, w: checks.warnings })),
+          ' ',
+          h('button', { type: 'button', class: 'btn small', onclick: () => (dlg?.close(), checks.open()) }, t('report.checks.open'))
+        )
+      : null
   const body = [
+    ...(issues ? [issues] : []),
     h('div', { class: 'report-kinds' }, ...REPORT_KINDS.map(kindRow)),
     options,
     h('div', { class: 'report-opts' }, h('b', { class: 'small' }, t('report.sheets')), check('drawings', t('report.drawings')), check('variables', t('report.variables'), { disabled: !p.variables?.length }))
   ]
-  const dlg = modal(
+  dlg = modal(
     t('report.title'),
     body,
     ok => {

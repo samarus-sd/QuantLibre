@@ -4,7 +4,7 @@
 import { AcDbBlockReference, type AcDbDatabase, type AcDbEntity, AcDbViewport } from '@mlightcad/data-model'
 
 import { type Affine, apply, compose, fromMatrix4, IDENTITY } from '../../core/affine'
-import type { DrawingDigest, ObjectDigest, ViewportDigest } from '../../core/revisions'
+import type { DrawingDigest, ObjectDigest, ViewportDigest, XrefInsert } from '../../core/revisions'
 import type { CadGeometry } from '../engine'
 
 /** Objects inside blocks are listed too (key "insert/…/object"), down to this depth and up to this count. */
@@ -98,11 +98,22 @@ export async function drawingDigest(db: AcDbDatabase, geometryOf: GeometryOf, on
   const total = layouts.reduce((s, l) => s + (bt.getIdAt(l.id) ? 1 : 0), 0) || 1
   const objects: ObjectDigest[] = []
   const xrefs = new Set<string>()
+  const xrefInserts: XrefInsert[] = []
   const viewports: ViewportDigest[] = []
   let done = 0
   let count = 0
   const visit = async (e: AcDbEntity, key: string, space: string, xf: Affine, depth: number) => {
     if (objects.length >= MAX_OBJECTS) return
+    // an insert of an external reference is noted first: in a file read aside the reference is not loaded, and
+    // the insert has no extents then
+    if (e instanceof AcDbBlockReference && depth < MAX_DEPTH) {
+      const def = bt.getAt(e.blockName)
+      if (def?.isXref) {
+        xrefs.add(def.name)
+        const m = compose(xf, fromMatrix4((e.blockTransform as unknown as { elements: number[] }).elements))
+        if (xrefInserts.length < 10_000) xrefInserts.push({ name: def.name, ...(def.pathName ? { path: def.pathName } : {}), space, m: [...m] as XrefInsert['m'] })
+      }
+    }
     const local = extentsBox(e)
     if (!local) return
     objects.push({ h: key, type: e.type, layer: e.layer, space, hash: hash(JSON.stringify(entityKey(e))), box: xf === IDENTITY ? local : mapBox(local, xf) })
@@ -115,11 +126,8 @@ export async function drawingDigest(db: AcDbDatabase, geometryOf: GeometryOf, on
       // an external reference: its insertion is compared, its contents are another file (with its own
       // revisions). The open drawing has them loaded and a file read aside does not: comparing them
       // would report everything inside as deleted.
-      if (def.isXref) {
-        xrefs.add(def.name)
-        return
-      }
       const inner = compose(xf, fromMatrix4((e.blockTransform as unknown as { elements: number[] }).elements))
+      if (def.isXref) return // noted above
       for (const c of def.newIterator()) await visit(c, `${key}/${c.objectId}`, space, inner, depth + 1)
     }
   }
@@ -135,7 +143,7 @@ export async function drawingDigest(db: AcDbDatabase, geometryOf: GeometryOf, on
     }
     onProgress?.(++done / total)
   }
-  return { objects, viewports, sheets, modelSheet, xrefs: [...xrefs] }
+  return { objects, viewports, sheets, modelSheet, xrefs: [...xrefs], xrefInserts }
 }
 
 function mapBox(b: ObjectDigest['box'], xf: Affine): ObjectDigest['box'] {

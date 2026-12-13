@@ -1,7 +1,7 @@
 // Scale control: how far a scale can be trusted (calibrated, checked, entered, or taken from the drawing
 // units and never checked), checking a scale against a known distance, and what a scale change does to the
 // measured values. Pure functions over the project: no DOM, no engine.
-import type { DimensionGroup, MeasureLine, Project, ScaleCheck, ScaleRegion } from './model'
+import { type DimensionGroup, isCounted, type MeasureLine, type Project, type ScaleCheck, type ScaleRegion } from './model'
 import { quantityOf } from './multiplier'
 import { lineMetresPerUnit, regionMetresPerUnit, regionsOf, sheetMetresPerUnit } from './scaleRegions'
 
@@ -131,7 +131,7 @@ export function totalChanges(before: Project, after: Project, changes: readonly 
   const ids = [...new Set(changes.map(c => c.group.id))]
   const sum = (p: Project, id: string) => {
     const q = quantityOf(p)
-    return p.lines.reduce((s, l) => (l.groupId === id && !l.review ? s + q(l) : s), 0)
+    return p.lines.reduce((s, l) => (l.groupId === id && isCounted(l) ? s + q(l) : s), 0)
   }
   return ids.map(id => ({ group: changes.find(c => c.group.id === id)!.group, before: sum(before, id), after: sum(after, id) }))
 }

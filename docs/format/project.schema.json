@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "format": { "const": "quantlibre-project" },
-    "schema": { "const": 8 },
+    "schema": { "const": 9 },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string" },
     "autoName": { "type": "boolean", "description": "The name is the app's default (shown in the interface language)." },
@@ -27,6 +27,7 @@
     "currentZones": { "$ref": "#/$defs/idMap" },
     "views": { "type": "array", "items": { "$ref": "#/$defs/view" } },
     "releases": { "type": "array", "items": { "$ref": "#/$defs/release" } },
+    "statuses": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/lineStatus" }, "description": "Check statuses of measurements, in order; the first is the status of a new measurement. Absent — Draft, Checked, Approved." },
     "rounding": { "enum": ["integer", "cent", "none"] },
     "workbook": { "type": "array", "items": { "$ref": "#/$defs/workbookRow" }, "description": "In tree order: every row after its parent." },
     "variables": { "type": "array", "items": { "$ref": "#/$defs/variable" } },
@@ -89,8 +90,27 @@
         "summary": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "added": { "type": "number" }, "modified": { "type": "number" }, "deleted": { "type": "number" }, "handleMatch": { "type": "number" }, "check": { "type": "number" }, "invalid": { "type": "number" } }
-        }
+          "properties": { "added": { "type": "number" }, "modified": { "type": "number" }, "deleted": { "type": "number" }, "handleMatch": { "type": "number" }, "check": { "type": "number" }, "invalid": { "type": "number" }, "method": { "enum": ["geometry"], "description": "Objects matched by content and place, not by handle." } }
+        },
+        "before": { "type": "array", "items": { "$ref": "#/$defs/groupTotal" }, "description": "Group totals of the drawing's measurements just before this revision was added." }
+      }
+    },
+    "groupTotal": {
+      "type": "object",
+      "required": ["groupId", "name", "kind", "value", "pending"],
+      "additionalProperties": false,
+      "properties": { "groupId": { "type": "string" }, "name": { "type": "string" }, "kind": { "$ref": "#/$defs/kind" }, "value": { "type": "number" }, "pending": { "type": "number" } }
+    },
+    "lineStatus": {
+      "type": "object",
+      "required": ["id", "name", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "maxLength": 60 },
+        "builtin": { "enum": ["draft", "checked", "approved"] },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "locks": { "type": "boolean", "description": "Its measurements cannot be changed or deleted until their status is changed." }
       }
     },
     "scaleCheck": {
@@ -177,7 +197,7 @@
     },
     "manual": { "type": "object", "required": ["input"], "additionalProperties": false, "properties": { "input": { "type": "string" } } },
     "review": { "enum": ["pending", "check", "invalid"] },
-    "reviewReason": { "enum": ["deleted", "modified", "area", "sheet"] },
+    "reviewReason": { "enum": ["deleted", "modified", "area", "sheet", "xref", "notCompared"] },
     "origin": {
       "type": "object",
       "required": ["revisionId", "layoutId", "layoutName", "points", "rawValue", "value"],
@@ -201,7 +221,7 @@
       "type": "object",
       "required": ["id", "groupId", "drawingId", "layoutId", "layoutName", "method", "points", "value", "rawValue", "zones", "createdAt"],
       "additionalProperties": false,
-      "description": "A measurement. Its quantity is value × multiplier × the multipliers of its drawing and sheet; one with `review` is not counted.",
+      "description": "A measurement. Its quantity is value × multiplier × the multipliers of its drawing and sheet; one with `review` or `excluded` is not counted.",
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "groupId": { "type": "string" },
@@ -235,7 +255,9 @@
         "width": { "type": "number" },
         "author": { "type": "string" },
         "updatedAt": { "type": "string" },
-        "updatedBy": { "type": "string" }
+        "updatedBy": { "type": "string" },
+        "status": { "type": "string", "description": "Id of its check status (`statuses`); absent — the first one." },
+        "excluded": { "const": true, "description": "Left out of the totals by the user: kept and shown, its quantity not added up." }
       }
     },
     "zoneCategory": {
@@ -274,15 +296,7 @@
         "label": { "type": "string" },
         "note": { "type": "string" },
         "createdAt": { "$ref": "#/$defs/time" },
-        "totals": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["groupId", "name", "kind", "value", "pending"],
-            "additionalProperties": false,
-            "properties": { "groupId": { "type": "string" }, "name": { "type": "string" }, "kind": { "$ref": "#/$defs/kind" }, "value": { "type": "number" }, "pending": { "type": "number" } }
-          }
-        }
+        "totals": { "type": "array", "items": { "$ref": "#/$defs/groupTotal" } }
       }
     },
     "workbookRow": {

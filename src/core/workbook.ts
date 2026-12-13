@@ -2,7 +2,7 @@
 // and project variables; rates and amounts. Everything is computed from the project on demand — nothing here is
 // stored, so a new measurement, a scale or a multiplier changes the workbook by itself. Pure: no DOM, no engine.
 import { t } from '../i18n'
-import type { DimensionGroup, Folder, Project, Variable, WorkbookRow } from './model'
+import { type DimensionGroup, type Folder, isCounted, type Project, type Variable, type WorkbookRow } from './model'
 import { CONTEXT_NAMES, type ContextName, evaluate, type FormulaEnv, type FormulaError, FormulaFail } from './formula'
 import { type DerivedKind, derivedOf } from './derived'
 import { factorOf } from './multiplier'
@@ -104,7 +104,7 @@ export class Calc {
     const ids = new Set(groupIds)
     const out: Measured = { qty: 0, n: 0, derived: {} }
     for (const l of this.p.lines) {
-      if (!ids.has(l.groupId) || l.review || !matchesZones(l, zones)) continue
+      if (!ids.has(l.groupId) || !isCounted(l) || !matchesZones(l, zones)) continue
       const f = this.q(l)
       out.qty += l.value * f
       out.n++

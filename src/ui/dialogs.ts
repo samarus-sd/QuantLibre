@@ -2,9 +2,18 @@
 import { t } from '../i18n'
 import { h } from './dom'
 
-export function askText(title: string, label: string, initial = ''): Promise<string | null> {
+/** `list` — a list may be pasted: a column copied from a spreadsheet, one value per line (kept apart by spaces). */
+export function askText(title: string, label: string, initial = '', opts: { maxLength?: number; list?: boolean } = {}): Promise<string | null> {
   return new Promise(resolve => {
-    const input = h('input', { type: 'text', value: initial, maxlength: '200', autocomplete: 'off' })
+    const input = h('input', { type: 'text', value: initial, maxlength: String(opts.maxLength ?? 200), autocomplete: 'off' })
+    // a text input drops the line breaks of what is pasted, gluing the values together
+    if (opts.list)
+      input.addEventListener('paste', e => {
+        const text = e.clipboardData?.getData('text')
+        if (!text || !/[\r\n\t]/.test(text)) return
+        e.preventDefault()
+        input.setRangeText(text.trim().replace(/\s+/g, ' '), input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end')
+      })
     const dlg = modal(title, [h('label', { class: 'field wide' }, label, input)], ok => resolve(ok ? input.value.trim() : null))
     dlg.showModal()
     input.select()

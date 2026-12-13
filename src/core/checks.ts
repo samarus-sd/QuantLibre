@@ -1,7 +1,8 @@
 // Checks of a project before its quantities are used: sheets and scale regions measured with a scale nobody
-// checked, measurements in regions not to scale, measurements not accepted after a revision, groups and
-// workbook rows with nothing in them, rows adding up different units, formulas that give no value, and
-// measurements of drawings this browser does not have. Pure: no DOM.
+// checked, measurements in regions not to scale, measurements not accepted after a revision, measurements without a
+// zone of a required category, groups and workbook rows with nothing in them, priced rows without a rate, rows adding
+// up different units, formulas that give no value, measurements of drawings this browser does not have, and those left
+// out of the totals. Shown in the Check panel and summed up before an Excel report. Pure: no DOM.
 import type { Project } from './model'
 import { linesNotToScale } from './scaleRegions'
 import { sheetScaleStatus } from './scaleCheck'
@@ -17,7 +18,10 @@ export type CheckKind =
   | 'formula'
   | 'mixedUnits'
   | 'missingDrawing'
+  | 'missingZone'
   | 'emptyRow'
+  | 'noRate'
+  | 'excluded'
   | 'emptyGroup'
   | 'unlinkedGroup'
 
@@ -31,7 +35,10 @@ export const CHECK_SEVERITY: Record<CheckKind, CheckSeverity> = {
   pending: 'warning',
   mixedUnits: 'warning',
   missingDrawing: 'warning',
+  missingZone: 'warning',
   emptyRow: 'warning',
+  noRate: 'warning',
+  excluded: 'info',
   emptyGroup: 'info',
   unlinkedGroup: 'info'
 }
@@ -46,6 +53,8 @@ export interface CheckIssue {
   groupId?: string
   rowId?: string
   variableId?: string
+  /** Zone category (a required one the measurements have no zone of). */
+  categoryId?: string
   /** The measurements concerned (to select them). */
   lineIds?: string[]
   /** What failed in a formula: the field and the error. */
@@ -55,6 +64,11 @@ export interface CheckIssue {
 }
 
 const ORDER: CheckSeverity[] = ['error', 'warning', 'info']
+
+/** How many errors and warnings there are (notes are not counted): the badge of the Check tab, the Excel report. */
+export function checkCounts(issues: readonly CheckIssue[]): { errors: number; warnings: number } {
+  return { errors: issues.filter(i => i.severity === 'error').length, warnings: issues.filter(i => i.severity === 'warning').length }
+}
 
 /** Everything to look at in a project. `missingDrawingIds` — drawings whose file this browser does not have. */
 export function projectChecks(p: Project, opts: { missingDrawingIds?: ReadonlySet<string> } = {}): CheckIssue[] {
@@ -97,6 +111,19 @@ export function projectChecks(p: Project, opts: { missingDrawingIds?: ReadonlySe
     for (const [drawingId, lineIds] of by) add({ kind, drawingId, lineIds })
   }
 
+  // without a zone of a required category (made required after they were measured, or imported), per category
+  for (const c of p.zoneCategories) {
+    if (!c.required) continue
+    const zones = new Set(c.zones.map(z => z.id))
+    const lineIds = p.lines.filter(l => !zones.has(l.zones[c.id])).map(l => l.id)
+    if (lineIds.length) add({ kind: 'missingZone', categoryId: c.id, lineIds })
+  }
+
+  // left out of the totals by the user, per drawing: kept on purpose, but easy to forget
+  const excluded = new Map<string, string[]>()
+  for (const l of p.lines) if (l.excluded) push(excluded, l.drawingId, l.id)
+  for (const [drawingId, lineIds] of excluded) add({ kind: 'excluded', drawingId, lineIds })
+
   // measurements of drawings missing in this browser
   if (opts.missingDrawingIds?.size)
     for (const d of p.drawings) {
@@ -117,12 +144,15 @@ export function projectChecks(p: Project, opts: { missingDrawingIds?: ReadonlySe
     if (r.error) add({ kind: 'formula', field: 'group', groupId: g.id, error: r.error.error, detail: r.error.detail })
   }
   const rows = calc.rows()
+  // a priced bill (some item has a rate): an item with a quantity and no rate has no amount
+  const priced = [...rows.values()].some(r => !r.heading && r.rate !== undefined)
   for (const { row } of rowTree(p.workbook ?? [])) {
     const r = rows.get(row.id)
     if (!r || r.heading) continue
     if (r.qtyError) add({ kind: 'formula', field: 'qty', rowId: row.id, error: r.qtyError.error, detail: r.qtyError.detail })
     if (r.rateError) add({ kind: 'formula', field: 'rate', rowId: row.id, error: r.rateError.error, detail: r.rateError.detail })
     if (r.mixedUnits) add({ kind: 'mixedUnits', rowId: row.id })
+    if (priced && r.qty !== undefined && r.rate === undefined && !r.rateError) add({ kind: 'noRate', rowId: row.id })
     if (!r.qtyError && (r.qty === undefined || (row.groupIds?.length && !row.qty && r.measured?.n === 0))) add({ kind: 'emptyRow', rowId: row.id })
   }
 

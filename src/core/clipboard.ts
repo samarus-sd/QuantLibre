@@ -30,6 +30,8 @@ export interface ClipLine {
   multiplier?: number
   height?: number
   width?: number
+  /** Left out of the totals: the copy is too. */
+  excluded?: true
   /** Drawing units of the sheet it was copied from (metres per unit), to tell when a paste changes the size. */
   mpu: number
 }
@@ -82,6 +84,7 @@ export function makeClip(p: Project, ids: readonly string[], mpuOf: (l: MeasureL
       ...(l.multiplier !== undefined ? { multiplier: l.multiplier } : {}),
       ...(l.height !== undefined ? { height: l.height } : {}),
       ...(l.width !== undefined ? { width: l.width } : {}),
+      ...(l.excluded ? { excluded: true as const } : {}),
       mpu: mpuOf(l)
     }))
   }

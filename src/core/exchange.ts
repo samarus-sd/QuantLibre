@@ -1,8 +1,8 @@
 // Import / export of projects and quantities.
 // Imported files are untrusted: they are validated field by field, unknown fields are dropped.
 import { decimalSeparator, t } from '../i18n'
-import { type CountMarker, type DrawingZone, type Folder, isAreaKind, LINE_REVIEW_STATUSES, type Revision, GROUP_KIND_LIST, MARKER_SHAPES, MARKER_SIZE, MEASURE_METHODS, type MeasureLine, type Project, type ScaleCheck, type ScaleRegion, SCHEMA_VERSION, type TakenScale } from './model'
-import { drawingTitle, groupName, zoneCategoryName } from './names'
+import { type CountMarker, type DrawingZone, type Folder, type GroupTotal, isAreaKind, isCounted, isPending, LINE_REVIEW_REASONS, LINE_REVIEW_STATUSES, type LineStatus, MAX_LINE_STATUSES, type Revision, GROUP_KIND_LIST, MARKER_SHAPES, MARKER_SIZE, MEASURE_METHODS, type MeasureLine, type Project, type ScaleCheck, type ScaleRegion, SCHEMA_VERSION, type TakenScale } from './model'
+import { drawingTitle, groupName, lineStateText, zoneCategoryName } from './names'
 import { matchesZones, type ZoneFilter } from './project'
 import { folderPathText, sanitizeFolders } from './tree'
 import { roundQty, ROUNDINGS } from './units'
@@ -13,6 +13,7 @@ import type { BoqTemplate, GroupFormula, Variable, WorkbookRow } from './model'
 import { cleanZoneFilter } from './project'
 import { MAX_DESCRIPTION, MAX_ROWS, normalizeRows } from './workbook'
 import { FORMULA_MAX, isVariableName } from './formula'
+import { defaultStatuses, statusesOf, statusName } from './lineStatus'
 
 const MAX_STR = 500
 const MAX_ITEMS = 200_000
@@ -251,7 +252,9 @@ function validate(input: unknown): Project {
         multiplier: multiplier(x.multiplier, `lines[${i}].multiplier`),
         author: str(x.author, 'line.author', true),
         updatedAt: str(x.updatedAt, 'line.updatedAt', true),
-        updatedBy: str(x.updatedBy, 'line.updatedBy', true)
+        updatedBy: str(x.updatedBy, 'line.updatedBy', true),
+        status: str(x.status, 'line.status', true),
+        excluded: x.excluded === true ? true : undefined
       }
     }),
     zoneCategories: each(arr(o.zoneCategories ?? [], 'zoneCategories'), (c, i) => {
@@ -296,12 +299,10 @@ function validate(input: unknown): Project {
         label: str(x.label, 'release.label'),
         note: str(x.note, 'release.note', true),
         createdAt: str(x.createdAt, 'release.createdAt'),
-        totals: arr(x.totals, 'release.totals', 100_000).map(tt => {
-          const y = obj(tt, 'release.total')
-          return { groupId: str(y.groupId, 'release.groupId'), name: str(y.name, 'release.name'), kind: oneOf(y.kind, KINDS, 'release.kind'), value: num(y.value, 'release.value'), pending: num(y.pending ?? 0, 'release.pending') }
-        })
+        totals: groupTotals(x.totals, `releases[${i}].totals`)
       }
     }),
+    statuses: lineStatuses(o.statuses),
     history: each(arr(o.history ?? [], 'history'), h => {
       const x = obj(h, 'history')
       return { at: str(x.at, 'history.at'), action: str(x.action, 'history.action') }
@@ -320,6 +321,14 @@ function validate(input: unknown): Project {
   if (p.scaleRegions) p.scaleRegions = unique(p.scaleRegions, 'scaleRegions')
   if (p.workbook) p.workbook = unique(p.workbook, 'workbook')
   if (p.boqs) p.boqs = unique(p.boqs, 'boqs')
+  p.statuses = unique(p.statuses!, 'statuses')
+  if (!p.statuses.length) p.statuses = defaultStatuses()
+  // a measurement of an unknown status, or of the first one, has none (the first one)
+  {
+    const known = new Set(p.statuses.map(st => st.id))
+    for (const l of p.lines) if (l.status !== undefined && (!known.has(l.status) || l.status === p.statuses[0].id)) delete l.status
+    delete p.statuses[0].locks
+  }
   if (p.variables) {
     p.variables = unique(p.variables, 'variables')
     // one variable per name (names are case-insensitive)
@@ -441,9 +450,40 @@ function revision(v: unknown, path: string): Revision {
     addedAt: str(x.addedAt, `${path}.addedAt`),
     note: str(x.note, `${path}.note`, true),
     summary: s
-      ? { added: num(s.added, 'summary'), modified: num(s.modified, 'summary'), deleted: num(s.deleted, 'summary'), handleMatch: num(s.handleMatch, 'summary'), check: num(s.check, 'summary'), invalid: num(s.invalid, 'summary') }
-      : undefined
+      ? {
+          added: num(s.added, 'summary'),
+          modified: num(s.modified, 'summary'),
+          deleted: num(s.deleted, 'summary'),
+          handleMatch: num(s.handleMatch, 'summary'),
+          check: num(s.check, 'summary'),
+          invalid: num(s.invalid, 'summary'),
+          ...(s.method === undefined ? {} : { method: oneOf(s.method, ['geometry'] as const, `${path}.summary.method`) })
+        }
+      : undefined,
+    before: x.before === undefined ? undefined : groupTotals(x.before, `${path}.before`)
   }
+}
+
+/** Group totals at some moment (a release, the state before a revision). */
+function groupTotals(v: unknown, path: string): GroupTotal[] {
+  return arr(v, path, 100_000).map((tt, i) => {
+    const y = obj(tt, `${path}[${i}]`)
+    return { groupId: str(y.groupId, `${path}.groupId`), name: str(y.name, `${path}.name`), kind: oneOf(y.kind, KINDS, `${path}.kind`), value: num(y.value, `${path}.value`), pending: num(y.pending ?? 0, `${path}.pending`) }
+  })
+}
+
+/** Check statuses: absent — the standard ones. */
+function lineStatuses(v: unknown): LineStatus[] {
+  if (v === undefined) return defaultStatuses()
+  return each(arr(v, 'statuses', MAX_LINE_STATUSES), (x, i) => {
+    const y = obj(x, `statuses[${i}]`)
+    const name = str(y.name, `statuses[${i}].name`, false, 60).trim()
+    if (!name) fail(`statuses[${i}].name`, t('val.string'))
+    const st: LineStatus = { id: str(y.id, `statuses[${i}].id`), name, color: color(y.color, `statuses[${i}].color`) }
+    if (y.builtin !== undefined) st.builtin = oneOf(y.builtin, ['draft', 'checked', 'approved'] as const, `statuses[${i}].builtin`)
+    if (y.locks === true) st.locks = true
+    return st
+  })
 }
 
 function scaleRegion(v: unknown, path: string): ScaleRegion {
@@ -747,11 +787,14 @@ export function quantitiesCsv(p: Project, zoneFilter: ZoneFilter = {}, decimal: 
     t('col.note'),
     t('col.folder'),
     t('col.status'),
+    t('col.checkStatus'),
     t('col.updated'),
     t('col.author')
   ]
   const rows: (string | number)[][] = [head]
   const factor = factorOf(p)
+  const statuses = statusesOf(p)
+  const statusOfLine = (l: MeasureLine) => statuses.find(st => st.id === l.status) ?? statuses[0]
   /** The quantity and, when the project rounds, its rounded value. */
   const qty = (v: number) => [round6(v), ...(rounded ? [roundQty(v, p.rounding)!] : [])]
   for (const g of p.groups) {
@@ -778,7 +821,8 @@ export function quantitiesCsv(p: Project, zoneFilter: ZoneFilter = {}, decimal: 
         ...dimCells(l, factor(l)),
         l.note ?? '',
         folder,
-        l.review ? t(`review.${l.review}`) : '',
+        lineStateText(l),
+        statusName(statusOfLine(l)),
         l.updatedAt ?? l.createdAt,
         l.updatedAt ? (l.updatedBy ?? '') : (l.author ?? '')
       ])
@@ -786,12 +830,12 @@ export function quantitiesCsv(p: Project, zoneFilter: ZoneFilter = {}, decimal: 
     const sum = (ls: MeasureLine[]) => ls.reduce((s, l) => s + l.value * factor(l), 0)
     // totals: no line number, id, drawing, sheet, method, input, zones, measured value or multiplier
     const blank = ['', '', '', '', '', ...cats.map(() => ''), '', '']
-    rows.push([name, kind, t('csv.total'), ...blank, ...qty(sum(lines.filter(l => !l.review))), unit, ...dimTotals(lines.filter(l => !l.review)), '', folder, '', '', ''])
+    rows.push([name, kind, t('csv.total'), ...blank, ...qty(sum(lines.filter(isCounted))), unit, ...dimTotals(lines.filter(isCounted)), '', folder, '', '', '', ''])
     // the part of the total typed by hand, not measured on the drawing
-    const manual = lines.filter(l => l.method === 'manual' && !l.review)
-    if (manual.length) rows.push([name, kind, t('csv.manual', { n: manual.length }), ...blank, ...qty(sum(manual)), unit, ...dimBlank(), '', folder, '', '', ''])
-    const pend = lines.filter(l => l.review)
-    if (pend.length) rows.push([name, kind, t('csv.pending'), ...blank, ...qty(sum(pend)), unit, ...dimBlank(), '', folder, t('review.pending'), '', ''])
+    const manual = lines.filter(l => l.method === 'manual' && isCounted(l))
+    if (manual.length) rows.push([name, kind, t('csv.manual', { n: manual.length }), ...blank, ...qty(sum(manual)), unit, ...dimBlank(), '', folder, '', '', '', ''])
+    const pend = lines.filter(isPending)
+    if (pend.length) rows.push([name, kind, t('csv.pending'), ...blank, ...qty(sum(pend)), unit, ...dimBlank(), '', folder, t('review.pending'), '', '', ''])
   }
   // BOM for Excel to detect UTF-8
   return '\ufeff' + rows.map(r => r.map(c => csvCell(c, decimal)).join(';')).join('\r\n') + '\r\n'
@@ -802,7 +846,7 @@ const round6 = (v: number) => Math.round(v * 1e6) / 1e6
 export { ValidationError }
 
 function reviewReason(v: unknown): MeasureLine['reviewReason'] {
-  return v === undefined ? undefined : oneOf(v, ['deleted', 'modified', 'area', 'sheet'] as const, 'line.reviewReason')
+  return v === undefined ? undefined : oneOf(v, LINE_REVIEW_REASONS, 'line.reviewReason')
 }
 
 function lineOrigin(v: unknown, where: string): MeasureLine['origin'] {

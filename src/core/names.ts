@@ -2,10 +2,18 @@
 // categories) are stored as a marker and shown in the current UI language until the user renames them.
 // Names typed by the user are shown as they are.
 import { LOCALES, type Locale, t, tIn } from '../i18n'
-import type { DimensionGroup, DrawingRef, Project, ScaleRegion, ZoneCategory } from './model'
+import type { DimensionGroup, DrawingRef, MeasureLine, Project, ScaleRegion, ZoneCategory } from './model'
 
 export type BuiltinZoneCategory = 'floor' | 'room'
 export const BUILTIN_ZONE_CATEGORIES: BuiltinZoneCategory[] = ['floor', 'room']
+
+/**
+ * Why a measurement does not count, as the user reads it: not accepted after a revision, left out of the totals by
+ * the user, or both; '' — it counts.
+ */
+export function lineStateText(l: Pick<MeasureLine, 'review' | 'excluded'>): string {
+  return [l.review ? t(`review.${l.review}`) : '', l.excluded ? t('line.excluded') : ''].filter(Boolean).join(' · ')
+}
 
 export function projectName(p: Pick<Project, 'name' | 'autoName'>): string {
   return p.autoName ? t('project.defaultName') : p.name

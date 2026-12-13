@@ -3,7 +3,7 @@
 // count — and the perimeter of an area. They are computed, never stored: a change of the height, the
 // scale or the points changes them by itself. Pure functions: no DOM, no engine.
 import type { DimensionGroup, GroupKind, MeasureLine, Project } from './model'
-import { isAreaKind } from './model'
+import { isAreaKind, isCounted } from './model'
 import { cutShape, type Shape, shapeArea, shapePerimeter } from './polygons'
 import { lineMetresPerUnit } from './scaleRegions'
 import { factorOf } from './multiplier'
@@ -95,7 +95,7 @@ export function derivedTotals(p: Project, groupIds: readonly string[], zoneFilte
   const f = factorOf(p)
   const out: Partial<Record<DerivedKind, number>> = {}
   for (const l of lines ?? p.lines) {
-    if (!ids.has(l.groupId) || l.review || !matchesZones(l, zoneFilter)) continue
+    if (!ids.has(l.groupId) || !isCounted(l) || !matchesZones(l, zoneFilter)) continue
     const d = derivedOf(p, l, p.groups.find(g => g.id === l.groupId))
     const k = f(l)
     for (const [key, v] of Object.entries(d) as [DerivedKind, number][]) out[key] = (out[key] ?? 0) + v * k

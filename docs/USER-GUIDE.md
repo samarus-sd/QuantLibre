@@ -239,7 +239,7 @@ An area or a volume always shows its **perimeter** (cut-outs included) and a vol
 
 ### Copying a group and templates
 
-- **Copy group…** (group menu, Measure tab → **More**) makes a copy of a group — name with "(copy)", colour, marker, height and width — with or without its measurements.
+- **Copy group…** (group menu, Measure tab → **More**) makes a copy of a group — name with "(copy)", colour, marker, height and width — with or without its measurements. Copied measurements keep what makes their quantity (points, multiplier, height, zones, note, *Not in totals*) but are new work: they start with the first approval status, without the revision review, and their author is you.
 - **Templates…** (Project tab, or Measure tab → **More**) keeps standard groups (with their folders, colours, markers, heights) and zone lists in this browser for all its projects. **Save** makes one of the current project; **Apply** adds to the project only what it does not have yet (groups by folder, name and kind; zone lists and zones by name) as one undo step. A template marked **New projects** is applied to every new project. Templates can be exported and imported as files to share them.
 - **Groups from CSV…** adds groups listed in a CSV file. A header row names the columns — name, kind, folder, colour, height, width, in English, Spanish or Russian — or, without a header, they come in that order. The kind can be a word (`area`, `площадь`…) or a unit (`m²`, `m`, `pcs`, `m3`); a folder is a path `Finishes\Floors`. The window shows what was read and which rows were not; groups the project already has stay as they are.
 
@@ -445,11 +445,12 @@ The bottom panel shows the measurements of the active group (or of the selected 
 - A single click selects a measurement and shows it on the drawing: on another sheet it opens and zooms to it, on this sheet the view moves to it when it is off screen. A double click zooms to it. Ctrl and Shift select several; **Delete** removes the selection (after confirmation, with undo).
 - **The other way round**: a click on a measurement on the drawing selects it and the table scrolls to its row (switching to its group when the table shows another group); Ctrl+click adds or removes it; a click on nothing clears the selection. When the filters of the table hide it, the status bar says so and offers "Clear filters".
 - **Filter by drawing**: the *Drawing* chip above the table shows all measurements, those of the open drawing or of the open sheet (they follow what is on screen), or of a chosen drawing and one of its sheets. It applies to the table and to the totals of the Zones tab. The ✕ next to the chips clears the drawing and zone filters.
-- **Go to measurement…** (Ctrl+G): type a measurement ID as in the CSV export, or its first characters. Its drawing and sheet open, the view zooms to it and the table shows its row.
+- **Go to measurement…** (Ctrl+G): type a measurement ID as in the CSV export or the *Line ID* column of the Excel report, or its first characters. Its drawing and sheet open, the view zooms to it and the table shows its row. Several IDs at once — for example a column of IDs copied from Excel and pasted into the box — select all those measurements; the drawing and sheet of the first one open, and the status bar says how many were found, how many are on other sheets and which IDs are not in the project (several IDs are matched whole, not by their first characters).
 - **Details** shows the selected measurement: sheet and scale (and where the scale came from), method, measured value and multiplier (when there is one), exact and rounded values, value in drawing units, points, when it was created and by whom, when it was last changed and by whom, object, layer, path, zones and note. You can edit the zones and the note. With several measurements selected, their zones can be changed together.
 - The totals show the sum per group. When a folder mixes units, only a count of measurements is shown.
 - **Manual values** are marked *Manual* in the Method column and in italics in Exact; the total line says how much of it was typed by hand ("manual N: value"), and Details shows the input and whether the value is placed on the drawing (see [Manual values](#manual-values)).
 - **Measurements not accepted after a revision are excluded from totals.** The table shows "not accepted N: value" next to the total so you can see what is held back (see [Revisions](#10-revisions)).
+- **Not in totals**: to leave a measurement out of the quantities without deleting it (an option, an alternative, a part still under discussion), choose **Not in totals** in its context menu, or clear **In totals** in Details; several selected measurements change together, with one undo step. Such a measurement stays in the table — greyed out, its quantity struck through and marked Σ — and on the drawing, drawn faint. It counts nowhere: not in the group totals, the zones, the workbook, the reports or releases. The total line of the table says "not in totals N: value". The CSV and the Excel *Measurements* report mark it in the *Status* column, *Quantities by groups* with **Measured in detail** shows its part apart, and the Check panel lists it as a note. The same command or the box counts it again. A measurement whose approval status locks it cannot be left out or counted again until its status is changed.
 
 ---
 
@@ -521,7 +522,13 @@ The comparison finds changed, added and deleted objects, including objects insid
 | Check | Changes in the area of the measurement, or its object changed |
 | Invalid | Its object or its sheet no longer exists |
 
-Affected measurements are drawn with a yellow halo and unaccepted ones with a dashed line. Icons mark the group and the drawing that have unaccepted measurements. If only a small share of objects can be matched (for example when a sheet was redrawn from scratch), you get a low-match warning; the comparison matches objects by handle, not by geometry, so check the measurements carefully.
+Affected measurements are drawn with a yellow halo and unaccepted ones with a dashed line. Icons mark the group and the drawing that have unaccepted measurements.
+
+Objects are matched by their DWG handles. When few handles are found again (a sheet redrawn from scratch), QuantLibre matches the objects by content and place instead and says so; the revision list marks such a revision "compared by geometry". Check the measurements in the changed places carefully.
+
+**PDF revisions** are compared by geometry too, page by page: the pages that have measurements (and the page on screen) are read again from both files, so this takes a few seconds per page. A measurement on a PDF page is judged by its area: changes inside it make it "Check". At most 60 pages are read again (the pages with measurements first, in page order); measurements on pages that were not compared, or on a page that could not be read, are marked "Check" (reason: page not compared) rather than left untouched. **Show changes** on another page compares that page when you open it. Pictures are not compared: all their measurements must be checked again.
+
+**External references.** When a drawing that other drawings use as an external reference gets a new revision, QuantLibre looks through the other DWG/DXF drawings of the project that have measurements, finds the ones that insert it, and marks the measurements lying over its changes "Check" (reason: the external reference changed). This happens in the same step as the revision, so one Undo takes both back. A reference inside another reference is followed too (a drawing inserts B, B inserts the revised drawing), when those drawings are in the project. Drawings whose files are not in this browser cannot be read; the message says how many were skipped. Reading the other drawings takes a while on a large project.
 
 ### Reviewing measurements
 
@@ -541,6 +548,18 @@ To correct an affected measurement, drag its points to the new position (see [Ed
 ### Show changes
 
 **Show changes** highlights what changed in the latest revision: added in green, changed in orange, deleted in red.
+
+**Overlay previous** (DWG and DXF) draws the previous revision over the current one in colour: unchanged objects grey, added green, changed orange, and on the model sheet the previous revision's deleted objects and old versions of changed ones red. Changes inside blocks are framed rather than coloured (colouring a block would colour all of it). Paper sheets get the colours of the current revision only. Monochrome display pauses while the overlay is on. Press the button again, or open another drawing, to turn it off.
+
+### Totals A → B
+
+**Totals A → B** (Revisions tab, also in the Releases and Revisions lists) puts the group totals of two moments side by side with the change of each group, in units and per cent. A moment is the project now, a release, or a revision of a drawing — an earlier revision as its measurements stood just before the next revision was added, the current one as they stand now. It opens on the previous and current revision of the drawing on screen, or on the last release and now. Quantities not accepted after a revision are not in the totals; they are marked with an asterisk and shown in the tooltip. **Save as Excel** writes the table to a workbook.
+
+### Approval status
+
+Besides the review after a revision, each measurement has an **approval status** of your own: **Draft**, **Checked** and **Approved** by default. Set it with **Approval status** (Revisions tab), in the measurement's context menu or in the details panel; the table gets an Approval column and a filter as soon as a status other than the first is used, and the CSV and Excel exports include it.
+
+A status can **freeze** measurements (Approved does by default): a frozen measurement cannot be moved, re-measured, regrouped or deleted until its status is changed, but its note can still be edited. Its quantity is frozen too: a change of the scale of its sheet (calibration, scale regions, scale from viewports), of the height of its volume group or of a multiplier of its drawing or sheet is refused while it would change a frozen quantity — change the status of those measurements first. **Approval statuses…** lets you rename, recolour, reorder, add (up to 20) and remove statuses; the first status is the default and never freezes, and the measurements of a removed status return to it. Reordering keeps every measurement in the status it has. A new revision that marks a measurement for checking or acceptance puts its approval status back to the first one.
 
 ### Viewing an earlier revision
 
@@ -646,18 +665,20 @@ A formula that refers to itself through other formulas, divides by zero or uses 
 The **Check** tab of the bottom panel lists what can make the quantities wrong, the errors first; the number on the tab counts errors and warnings. It finds:
 
 - errors: formulas that give no value (variables, group formulas, workbook quantities and rates), measurements in a region that is not to scale, measurements broken by a revision;
-- warnings: sheets whose scale was not checked, measurements not accepted after a revision, drawings whose file is not in this browser, workbook rows adding up groups of different units, workbook rows without a quantity;
-- notes: groups without measurements, groups that are not in the workbook.
+- warnings: sheets whose scale was not checked, measurements not accepted after a revision, measurements without a zone of a required category, drawings whose file is not in this browser, workbook rows adding up groups of different units, workbook rows without a quantity, and — when some rows have a rate — rows with a quantity but no rate;
+- notes: groups without measurements, groups that are not in the workbook, measurements left out of the totals.
 
 Click an item to go to it: the measurements are shown on their sheet, the workbook opens with the row selected, a formula opens in its window.
 
+The **Excel report** window says at the top how many errors and warnings the Check panel finds; **Look first** closes the window and opens the panel. The report can still be saved.
+
 ### Excel report
 
-**Excel report** (Project tab, File menu, workbook toolbar) saves one report as an `.xlsx` file. Choose the report in its window; what you choose is remembered in the browser.
+**Excel report** (Project tab, File menu, workbook toolbar) saves one report as an `.xlsx` file. Choose the report in its window; what you choose is remembered in the browser. Each report is a snapshot: its sheet starts with the project name and the date and time it was made.
 
 - **Workbook** — the bill: code, description, quantity, unit, rate and amount, with the project name and date at the top. Amounts and heading sums are Excel formulas, so the sheet can be worked on further (a heading sums the rows under it with `SUBTOTAL`, which does not count the sums of the headings inside it). Options: how many **levels** to show (a heading at the last level shown carries its amount); **Rates and amounts** (off: quantities only, a bill for others to price); **Where the quantities come from** (the linked groups or the formula); **Notes**.
-- **Quantities by groups** — every group under its folders with its quantity and unit (a group formula applied). Options: **Columns by zones** (a column per zone of the chosen category, plus measurements without a zone); **Measured in detail** (number of measurements, manual and not accepted parts, heights and widths, derived quantities, the formula).
-- **Measurements** — one row per measurement to check where the quantities come from: group, drawing, sheet, zones, quantity, unit, status, note and the measurement ID. Options: **How measured** (method, input, measured value, multiplier, revision, scale region, derived quantities); **Who and when**.
+- **Quantities by groups** — every group under its folders with its quantity and unit (a group formula applied). Options: **Columns by zones** (a column per zone of the chosen category, plus measurements without a zone); **Measured in detail** (number of measurements, manual and not accepted parts, the part not in totals, heights and widths, derived quantities, the formula).
+- **Measurements** — one row per measurement to check where the quantities come from: group, drawing, sheet, zones, quantity, unit, the revision of the drawing it was measured on (when the drawing has revisions), status (not accepted, not in totals), approval status, note and the measurement ID — paste IDs into **Go to measurement…** (Ctrl+G) to find them in the app. Options: **How measured** (method, input, measured value, multiplier, scale region, derived quantities); **Who and when**.
 
 **Also add sheets**: **Drawings and revisions** (files, revisions, what changed) and **Variables**. Columns with nothing in them are left out. Numbers are written as numbers. For a complete machine-readable copy of the quantities use [Quantities (JSON)](#quantities-for-other-programs-json).
 

@@ -227,11 +227,13 @@ describe('Excel report', () => {
   it('measurements: the base columns, how and who on request, the ID last', () => {
     const { st } = reportProject()
     const base = grid(projectXlsx(st.project as Project, { ...REPORT_DEFAULTS, kind: 'lines' }), 'Measurements')
-    expect(base[0]).toEqual(['Group', 'Drawing', 'Sheet', 'Floor', 'Quantity', 'Up', 'Unit', 'Line ID'])
-    expect(base[1].slice(0, 5)).toEqual(['Walls', 'a.dxf', 'Model', 'L1', 12])
+    // the project and when the report was made on top, as on the other reports
+    expect(base[0][0]).toBe('b')
+    expect(base[3]).toEqual(['Group', 'Drawing', 'Sheet', 'Floor', 'Quantity', 'Up', 'Unit', 'Line ID'])
+    expect(base[4].slice(0, 5)).toEqual(['Walls', 'a.dxf', 'Model', 'L1', 12])
     const full = grid(projectXlsx(st.project as Project, { ...REPORT_DEFAULTS, kind: 'lines', how: true, who: true }), 'Measurements')
-    expect(full[0]).toEqual(expect.arrayContaining(['Method', 'Measured', 'Created']))
-    expect(full[0].at(-1)).toBe('Line ID')
+    expect(full[3]).toEqual(expect.arrayContaining(['Method', 'Measured', 'Created']))
+    expect(full[3].at(-1)).toBe('Line ID')
   })
   it('a description of several lines keeps its lines, indented, in a wrapping cell', () => {
     const { st } = boqProject()

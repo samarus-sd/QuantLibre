@@ -19,7 +19,7 @@ import {
 } from 'pdf-lib'
 
 import type { Box } from '../core/geometry'
-import { DEFAULT_MARKER, type DimensionGroup, isAreaKind, type MarkerShape, type MeasureLine, type Project, type Pt } from '../core/model'
+import { DEFAULT_MARKER, type DimensionGroup, isAreaKind, isCounted, type MarkerShape, type MeasureLine, type Project, type Pt } from '../core/model'
 import { factorOf } from '../core/multiplier'
 import { drawingTitle, groupName, projectName } from '../core/names'
 import { fitBox, type PaperSize, pageSize, parseRgb, type Rect, sheetLayout } from '../core/printLayout'
@@ -222,7 +222,7 @@ export async function printSheet(i: SheetInput): Promise<Uint8Array> {
   const numbers = lineNumbers(p.lines)
   const f = factorOf(p as Project)
   const totals = new Map<string, number>()
-  for (const l of i.lines) if (!l.review) totals.set(l.groupId, (totals.get(l.groupId) ?? 0) + l.value * f(l))
+  for (const l of i.lines) if (isCounted(l)) totals.set(l.groupId, (totals.get(l.groupId) ?? 0) + l.value * f(l))
   const legendText = (g: DimensionGroup) => `${groupName(g)} — ${fmt(totals.get(g.id) ?? 0, g.kind === 'count' ? 0 : 2)} ${t(`unit.${g.kind}`)}`
   const labelled = o.labels ? i.lines.filter(l => l.points.length && l.method !== 'manual' && groups.has(l.groupId)) : []
   const labels = labelled.map(l => labelText(l, groups.get(l.groupId)!, numbers.get(l.id), o.names))

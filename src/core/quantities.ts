@@ -2,7 +2,8 @@
 // docs/format/quantities.schema.json): what the project file only implies — every measurement's quantity with
 // all its multipliers, the totals of the groups that count (accepted measurements), group formulas and the
 // workbook — computed once, with stable ids. Language-neutral: kinds and units as codes, names as typed.
-import type { GroupKind, Project } from './model'
+import { statusName, statusOf } from './lineStatus'
+import { type GroupKind, isCounted, isPending, type Project } from './model'
 import { factorOf } from './multiplier'
 import { DERIVED_KINDS, type DerivedKind } from './derived'
 import { Calc, groupUnit, rowTree } from './workbook'
@@ -33,6 +34,8 @@ export interface QuantitiesDoc {
     total: number
     manual: number
     pending: number
+    /** Left out of the totals by the user; absent when none is. */
+    excluded?: number
     derived: Partial<Record<DerivedKind, number>>
     formula?: { expr: string; unit?: string; value?: number; error?: string }
   }[]
@@ -62,7 +65,10 @@ export interface QuantitiesDoc {
     multiplier: number
     quantity: number
     counted: boolean
+    excluded?: true
     review?: string
+    /** Check status: its id and name. */
+    status: { id: string; name: string }
     zones: Record<string, string>
     note?: string
   }[]
@@ -96,9 +102,10 @@ export function quantitiesDoc(p: Project, generator: string, now = new Date()): 
         kind: g.kind,
         unit: KIND_UNIT[g.kind],
         lines: lines.length,
-        total: sum(l => !l.review),
-        manual: sum(l => !l.review && l.method === 'manual'),
-        pending: sum(l => !!l.review),
+        total: sum(isCounted),
+        manual: sum(l => isCounted(l) && l.method === 'manual'),
+        pending: sum(isPending),
+        ...(lines.some(l => l.excluded) ? { excluded: sum(l => !!l.excluded) } : {}),
         derived,
         ...(g.formula
           ? { formula: { expr: g.formula.expr, ...(g.formula.unit ? { unit: groupUnit(g) } : {}), ...(fr?.value !== undefined ? { value: r6(fr.value) } : {}), ...(fr?.error ? { error: fr.error.error } : {}) } }
@@ -136,8 +143,10 @@ export function quantitiesDoc(p: Project, generator: string, now = new Date()): 
         value: r6(l.value),
         multiplier: f(l),
         quantity: r6(l.value * f(l)),
-        counted: !l.review,
+        counted: isCounted(l),
+        ...(l.excluded ? { excluded: true } : {}),
         ...(l.review ? { review: l.review } : {}),
+        status: (st => ({ id: st.id, name: statusName(st) }))(statusOf(p, l)),
         zones: { ...l.zones },
         ...(l.note ? { note: l.note } : {})
       }

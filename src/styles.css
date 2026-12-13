@@ -433,6 +433,11 @@ td.num.manual { font-style: italic; }
 #lines td.review.check { color: var(--warn); }
 #lines td.review.invalid { color: var(--err); }
 #lines td.review .ico { stroke: currentColor; }
+#lines tr.excluded td { color: var(--muted); }
+#lines tr.excluded td.num.strong { white-space: nowrap; }
+#lines tr.excluded td.num.strong .qty { text-decoration: line-through; }
+#lines .exclico { display: inline-block; margin-right: 4px; vertical-align: -2px; stroke: var(--muted); }
+.dexcl { margin-top: 6px; }
 #lines tr.rv-check td:first-child { box-shadow: inset 3px 0 0 #ef8a00; }
 #lines tr.rv-invalid td:first-child { box-shadow: inset 3px 0 0 var(--err); }
 #revBanner { bottom: 192px; background: var(--accent-soft); border-color: var(--accent-line); }
@@ -654,3 +659,25 @@ dialog.dlg.xwide { max-width: min(1200px, 96vw); width: 1100px; }
 .elog-list .msg { margin: 2px 0 0 22px; }
 .elog-list pre { white-space: pre-wrap; font-size: 11px; max-height: 160px; overflow: auto; background: var(--surface-2); padding: 6px; }
 .elog .row { display: flex; gap: 8px; margin-top: 8px; }
+
+/* approval statuses of measurements */
+.statuschip { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.statuschip .sdot { width: 9px; height: 9px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
+.statuslist { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.statusrow { display: grid; grid-template-columns: 36px 1fr auto auto 24px 24px 24px; align-items: center; gap: 8px; }
+.statusrow input[type=color] { width: 32px; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.statusrow input:not([type]) { padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+
+/* totals A → B */
+.totals-pick { gap: 10px; align-items: flex-end; margin: 6px 0 10px; flex-wrap: wrap; }
+.totals-pick select { max-width: 320px; }
+.totals-table { max-height: 55vh; overflow: auto; }
+table.totals { width: 100%; border-collapse: collapse; }
+table.totals th, table.totals td { padding: 4px 8px; border-bottom: 1px solid var(--line); }
+table.totals th { position: sticky; top: 0; background: var(--surface); text-align: left; }
+table.totals .num { text-align: right; white-space: nowrap; }
+table.totals tr.up td.strong { color: #1b7f3b; }
+table.totals tr.down td.strong { color: #b42318; }
+.report-checks { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 6px 10px; border: 1px solid #f0c36d; border-radius: 6px; background: #fff8e6; font-size: 12.5px; }
+.report-checks.err { border-color: #f1a7a1; background: #fdeeed; }
+.report-checks > span { flex: 1; }

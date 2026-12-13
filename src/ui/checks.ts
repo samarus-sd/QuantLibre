@@ -4,7 +4,7 @@ import type { Project } from '../core/model'
 import { type CheckIssue, type CheckSeverity } from '../core/checks'
 import { formulaErrorText } from '../core/project'
 import { firstLine } from '../core/workbook'
-import { drawingTitle, groupName, scaleRegionName } from '../core/names'
+import { drawingTitle, groupName, scaleRegionName, zoneCategoryName } from '../core/names'
 import { t } from '../i18n'
 import { h, replace } from './dom'
 import { icon, type IconName } from './icons'
@@ -40,6 +40,14 @@ export function issueText(p: Readonly<Project>, i: CheckIssue): string {
       return t('chk.pending', { drawing, n })
     case 'missingDrawing':
       return t('chk.missingDrawing', { drawing, n })
+    case 'missingZone': {
+      const c = p.zoneCategories.find(x => x.id === i.categoryId)
+      return t('chk.missingZone', { category: c ? zoneCategoryName(c) : '', n })
+    }
+    case 'excluded':
+      return t('chk.excluded', { drawing, n })
+    case 'noRate':
+      return t('chk.noRate', { name: rowName })
     case 'formula': {
       const err = formulaErrorText(i.error!, i.detail)
       if (i.field === 'variable') return t('chk.formula.variable', { name: p.variables?.find(v => v.id === i.variableId)?.name ?? '', error: err })

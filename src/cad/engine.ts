@@ -26,6 +26,15 @@ export class CadError extends Error {
   }
 }
 
+/** What `showComparison` colours: top-level object keys (DWG handles) of the open drawing and of the previous one. */
+export interface ComparisonDisplay {
+  prev: { name: string; data: ArrayBuffer }
+  added: readonly string[]
+  modified: readonly string[]
+  /** Keys in the previous revision: deleted, and changed objects as they were. */
+  removed: readonly string[]
+}
+
 export interface CadLayout {
   id: string
   name: string
@@ -409,9 +418,20 @@ export interface CadEngine {
 
   /**
    * Digest of a drawing for comparing revisions: of the open drawing, or of `file` read aside
-   * (a previous revision) without showing it.
+   * (a previous revision) without showing it. A PDF: every page is a sheet (all of them listed), but only the
+   * pages `opts.sheets` names (layout ids, "page-3") are imported and described — each one takes seconds; their
+   * object keys start with the page id and change from one import to the next (compare them by geometry). The pages
+   * actually described are `comparedSheets` (a page that cannot be read is left out). A picture cannot be compared.
    */
-  digest?(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void): Promise<DrawingDigest>
+  digest?(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void, opts?: { sheets?: readonly string[] }): Promise<DrawingDigest>
+
+  /**
+   * Two revisions in colour: the open drawing grey with its added objects green and changed ones orange (by
+   * top-level key); on the model sheet the previous revision `prev` is drawn over it, its deleted and changed objects
+   * red. Paper sheets get the colours only (a previous revision is drawn by its model space). `undefined` turns it
+   * off. Turned off by itself when another drawing is opened. Returns whether the previous revision is drawn.
+   */
+  showComparison?(c: ComparisonDisplay | undefined): Promise<{ overlay: boolean }>
 
   /** Cache of parsed drawings (opening again skips the parse): size, and clearing it. */
   cacheInfo?(): Promise<{ count: number; bytes: number }>

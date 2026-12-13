@@ -16,7 +16,7 @@ type Schema = Record<string, unknown>
 const SCHEMAS: Record<string, unknown> = { 'project.schema.json': projectSchema, 'quantities.schema.json': quantitiesSchema, 'package.schema.json': packageSchema }
 const load = (name: string) => structuredClone(SCHEMAS[name]) as Schema
 
-const KNOWN = new Set(['$schema', '$id', '$defs', '$ref', 'title', 'description', 'type', 'const', 'enum', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'minimum', 'maximum', 'exclusiveMinimum', 'minLength', 'maxLength', 'pattern'])
+const KNOWN = new Set(['$schema', '$id', '$defs', '$ref', 'title', 'description', 'type', 'const', 'enum', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems', 'minimum', 'maximum', 'exclusiveMinimum', 'minLength', 'maxLength', 'pattern'])
 
 /** Errors of `v` against `s` ("path: what"); empty — valid. */
 function validate(root: Schema, s: Schema, v: unknown, path = '$', out: string[] = []): string[] {
@@ -46,6 +46,7 @@ function validate(root: Schema, s: Schema, v: unknown, path = '$', out: string[]
   }
   if (Array.isArray(v)) {
     if (typeof s.minItems === 'number' && v.length < s.minItems) out.push(`${path}: fewer than ${s.minItems} items`)
+    if (typeof s.maxItems === 'number' && v.length > s.maxItems) out.push(`${path}: more than ${s.maxItems} items`)
     if (s.items) v.forEach((x, i) => validate(root, s.items as Schema, x, `${path}[${i}]`, out))
   }
   if (v && typeof v === 'object' && !Array.isArray(v)) {

@@ -526,6 +526,7 @@ export class Overlay {
       if (z) rows.push({ text: `${zoneCategoryName(c)}: ${z.name}`, style: 'muted' })
     }
     if (l.note) rows.push({ text: l.note, style: 'muted' })
+    if (l.excluded) rows.push({ text: t('lines.excluded.tip'), style: 'warn' })
     if (l.review) rows.push({ text: `${t(`review.${l.review}`)}${l.reviewReason ? ` — ${t(`review.reason.${l.reviewReason}`)}` : ''}`, style: 'warn' })
     return rows
   }
@@ -676,7 +677,7 @@ export class Overlay {
   private drawManual(l: MeasureLine, g: DimensionGroup, state: LineState, at: Pt): void {
     const ctx = this.ctx
     ctx.save()
-    ctx.globalAlpha = state === 'dim' ? 0.35 : 1
+    ctx.globalAlpha = (state === 'dim' ? 0.35 : 1) * excludedFade(l, state)
     const halo = state === 'selected' || state === 'hover'
     ctx.font = MANUAL_FONT
     const { text, x, y, w } = this.manualTag(l, g, at)
@@ -761,7 +762,7 @@ export class Overlay {
     if (!pts.length) return
     if (l.method === 'manual') return this.drawManual(l, g, state, pts[0])
     ctx.save()
-    ctx.globalAlpha = state === 'dim' ? 0.3 : 1
+    ctx.globalAlpha = (state === 'dim' ? 0.3 : 1) * excludedFade(l, state)
     ctx.lineJoin = 'round'
     const width = { dim: 1.5, normal: 2.5, lit: 3.5, hover: 4.5, selected: 4.5 }[state]
     // not accepted after a revision: touched by the changes — yellow halo; untouched — dashed
@@ -997,4 +998,9 @@ function label(ctx: CanvasRenderingContext2D, text: string, at: Pt, color: strin
 function hexA(hex: string, a: number): string {
   const n = parseInt(hex.slice(1), 16)
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`
+}
+
+/** A measurement left out of the totals is drawn faint, unless it is under the cursor or selected. */
+function excludedFade(l: MeasureLine, state: LineState): number {
+  return l.excluded && state !== 'hover' && state !== 'selected' ? 0.45 : 1
 }

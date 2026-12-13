@@ -58,6 +58,7 @@ import type {
   ObjectGeometry,
   CadLayer,
   CadLayout,
+  ComparisonDisplay,
   EngineNotice,
   GetPointOptions,
   LineworkPart,
@@ -492,6 +493,7 @@ export class MlightcadEngine implements CadEngine {
   private async closeAll(): Promise<void> {
     this.closing = true
     try {
+      this.clearComparison()
       for (const d of [...this.mgr.documents]) await this.mgr.closeDocument(d)
     } finally {
       this.closing = false
@@ -777,13 +779,107 @@ export class MlightcadEngine implements CadEngine {
     return st
   }
 
-  digest(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void): Promise<DrawingDigest> {
+  digest(file?: { name: string; data: ArrayBuffer }, onProgress?: (share: number) => void, opts?: { sheets?: readonly string[] }): Promise<DrawingDigest> {
     return this.exclusive(async () => {
-      // a PDF page is imported afresh each time: there are no handles to compare by
-      if (file ? drawingKind(file.name) !== 'cad' : this.paged) throw new Error('revisions of PDF files and pictures are not compared')
+      const kind = file ? drawingKind(file.name) : this.paged ? this.paged.kind : 'cad'
+      if (kind === 'image') throw new Error('pictures are not compared')
+      if (kind === 'pdf') return this.pdfDigest(file?.data ?? this.paged!.data, opts?.sheets ?? [], onProgress)
       const db = file ? await readSecondaryDatabase(file.name, file.data) : this.db
       return drawingDigest(db, e => this.geometryOf(e), onProgress)
     })
+  }
+
+  // ------------------------------------------------------------------ two revisions in colour
+  private comparison?: { c: ComparisonDisplay; overlayId?: string; overlayOf?: string }
+
+  private static readonly COMPARE_COLORS = { unchanged: 0x9ca3af, added: 0x1b9e4b, modified: 0xef8a00, deleted: 0xd32f2f }
+
+  /** Colours off and the previous revision taken away (nothing is rendered: the documents may be closing). */
+  private clearComparison(): void {
+    const cmp = this.comparison
+    if (!cmp) return
+    this.comparison = undefined
+    try {
+      if (cmp.overlayId) this.mgr.removeOverlay(cmp.overlayId)
+      this.mgr.setCompareDisplay({ enabled: false })
+    } catch {
+      /* the view is gone with its document */
+    }
+  }
+
+  async showComparison(c: ComparisonDisplay | undefined): Promise<{ overlay: boolean }> {
+    return this.exclusive(async () => {
+      if (!c) {
+        this.clearComparison()
+        this.view.isDirty = true
+        return { overlay: false }
+      }
+      const prevKeep = this.comparison?.c === c ? this.comparison : undefined
+      if (!prevKeep) this.clearComparison()
+      const colors = MlightcadEngine.COMPARE_COLORS
+      const cmp = prevKeep ?? { c }
+      this.comparison = cmp
+      // the previous revision is drawn by its model space: on the model sheet only
+      const onModel = !this.paged && !!this.layouts().find(l => l.id === this.activeLayoutId())?.isModel
+      const sheet = this.activeLayoutId()
+      if (onModel && cmp.overlayOf !== sheet) {
+        if (cmp.overlayId) this.mgr.removeOverlay(cmp.overlayId)
+        const db = await readSecondaryDatabase(c.prev.name, c.prev.data)
+        if (this.comparison !== cmp) return { overlay: false }
+        cmp.overlayId = await this.mgr.registerOverlayDatabase(db)
+        cmp.overlayOf = sheet
+      } else if (!onModel && cmp.overlayId) {
+        this.mgr.removeOverlay(cmp.overlayId)
+        cmp.overlayId = undefined
+        cmp.overlayOf = undefined
+      }
+      // role colours bind to geometry already built: wait until the view has converted everything (the overlay too)
+      await this.view.waitUntilIdle(8000)
+      if (this.comparison !== cmp) return { overlay: false }
+      const base = { enabled: true, baseColor: colors.unchanged, colors }
+      this.mgr.setCompareDisplay({ enabled: false })
+      this.mgr.setCompareDisplay({ ...base, overrides: [...c.added.map(objectId => ({ objectId, role: 'added' as const })), ...c.modified.map(objectId => ({ objectId, role: 'modified' as const }))] })
+      if (cmp.overlayId) {
+        this.mgr.setOverlayCompareDisplay(cmp.overlayId, { enabled: false })
+        this.mgr.setOverlayCompareDisplay(cmp.overlayId, { ...base, overrides: c.removed.map(objectId => ({ objectId, role: 'deleted' as const })) })
+      }
+      this.view.isDirty = true
+      return { overlay: !!cmp.overlayId }
+    })
+  }
+
+  /**
+   * Digest of the pages of a PDF: each page named in `sheets` is imported into a database of its own (as it is
+   * shown: millimetres, lower left corner at the origin) and described as one sheet; every page is listed.
+   */
+  private async pdfDigest(data: ArrayBuffer, sheets: readonly string[], onProgress?: (share: number) => void): Promise<DrawingDigest> {
+    const a = this.pdfAssets()
+    const info = await readPdfPages(data, a)
+    const out: DrawingDigest = { objects: [], viewports: [], sheets: {}, modelSheet: '', xrefs: [], comparedSheets: [] }
+    const pages: { n: number; name: string; id: string }[] = []
+    for (let i = 0; i < info.count; i++) {
+      const raw = info.labels?.[i]?.trim().slice(0, 100) || undefined
+      const name = pdfPageName(i + 1, raw === String(i + 1) ? undefined : raw)
+      const id = `page-${i + 1}`
+      out.sheets[name] = id
+      if (sheets.includes(id)) pages.push({ n: i + 1, name, id })
+    }
+    let done = 0
+    for (const p of pages) {
+      try {
+        const blank = new TextEncoder().encode(EMPTY_DXF)
+        const db = await readSecondaryDatabase('page.dxf', blank.buffer as ArrayBuffer)
+        // the importer only needs the database and its layers here (no view: nothing is shown)
+        const context = { doc: { database: db, layerService: new AcApLayerService(db) }, view: undefined } as unknown as Parameters<typeof importPdfPage>[0]
+        await importPdfPage(context, data, p.n, a)
+        const d = await drawingDigest(db, e => this.geometryOf(e))
+        for (const o of d.objects) out.objects.push({ ...o, h: `${p.id}:${o.h}`, space: p.name })
+        out.comparedSheets!.push(p.id)
+      } catch {
+      }
+      onProgress?.(++done / pages.length)
+    }
+    return out
   }
 
   cacheInfo(): Promise<{ count: number; bytes: number }> {

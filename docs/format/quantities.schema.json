@@ -30,9 +30,10 @@
           "kind": { "enum": ["area", "length", "count", "volume"] },
           "unit": { "enum": ["m", "m2", "m3", "pcs"] },
           "lines": { "type": "integer", "description": "Measurements, accepted or not." },
-          "total": { "type": "number", "description": "Accepted measurements, multipliers applied." },
+          "total": { "type": "number", "description": "Measurements that count (accepted, not left out of the totals), multipliers applied." },
           "manual": { "type": "number", "description": "Of the total: typed by hand." },
           "pending": { "type": "number", "description": "Not accepted after a revision (not in the total)." },
+          "excluded": { "type": "number", "description": "Left out of the totals by the user (not in the total); absent when none is." },
           "derived": {
             "type": "object",
             "additionalProperties": false,
@@ -74,7 +75,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "groupId", "drawingId", "drawing", "sheet", "method", "value", "multiplier", "quantity", "counted", "zones"],
+        "required": ["id", "groupId", "drawingId", "drawing", "sheet", "method", "value", "multiplier", "quantity", "counted", "status", "zones"],
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
@@ -86,8 +87,10 @@
           "value": { "type": "number", "description": "As measured." },
           "multiplier": { "type": "number", "description": "Its own × its drawing's × its sheet's." },
           "quantity": { "type": "number", "description": "value × multiplier." },
-          "counted": { "type": "boolean" },
+          "counted": { "type": "boolean", "description": "In the totals: accepted and not left out." },
+          "excluded": { "const": true, "description": "Left out of the totals by the user." },
           "review": { "enum": ["pending", "check", "invalid"] },
+          "status": { "type": "object", "required": ["id", "name"], "additionalProperties": false, "properties": { "id": { "type": "string" }, "name": { "type": "string" } }, "description": "Check status." },
           "zones": { "type": "object", "additionalProperties": { "type": "string" } },
           "note": { "type": "string" }
         }

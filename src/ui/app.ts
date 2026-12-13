@@ -19,6 +19,7 @@ import {
   MARKER_SHAPES,
   MARKER_SIZE,
   type MarkerShape,
+  MAX_LINE_STATUSES,
   type MeasureLine,
   type Project,
   type Pt,
@@ -27,17 +28,20 @@ import {
   type ZoneCategory
 } from '../core/model'
 import { drawingTitle, groupName, projectName, scaleRegionName, zoneCategoryName } from '../core/names'
+import { newId } from '../core/ids'
+import { totalsDialog } from './totalsDialog'
 import { editHandles, handleAt, isEditable, minPoints } from '../app/edit'
 import { OpenQueue } from '../app/openQueue'
-import { AUTHOR_MAX, emptyProject, matchesZones, NO_ZONE, ProjectStore, ReadOnlyError, type UndoLog, type ZoneFilter } from '../core/project'
+import { AUTHOR_MAX, emptyProject, LockedError, matchesZones, NO_ZONE, ProjectStore, RefusedError, type UndoLog, type ZoneFilter } from '../core/project'
+import { isLocked, statusesOf, statusName, statusOf, usesStatuses } from '../core/lineStatus'
 import { factorOf, parseMultiplier, quantityOf } from '../core/multiplier'
 import { ProjectLock } from '../storage/projectLock'
 import { buildTree, folderPathText, type TreeNode, wouldCycle } from '../core/tree'
-import { diffDigests, LOW_HANDLE_MATCH, nextRevisionLabel, reviewLines, sheetMap, sheetTolerance } from '../core/revisions'
+import { compareDigests, diffByGeometry, type DrawingDigest, insertsOfXref, LOW_HANDLE_MATCH, nextRevisionLabel, reviewByXref, reviewLines, sheetMap, sheetTolerance, xrefBaseName, xrefChangesIn, type XrefInsert } from '../core/revisions'
 import { fmt, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
-import { CadError, type CadEngine, type CadFont, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
+import { CadError, type CadEngine, type CadFont, type ComparisonDisplay, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
 import { Overlay } from '../app/overlay'
-import { type MeasureMode, Session, type SessionState } from '../app/session'
+import { type MeasureMode, type RevisionView, Session, type SessionState } from '../app/session'
 import { calibrateTool, checkScaleTool, countSameTool, layerPickTool, manualTool, measureTool, refreshHover, type RegionScaleChoice, scaleRegionTool, type Sheet, targetRegionNext, type ToolContext, ToolManager, zoomWindowTool } from '../app/tools'
 import { mpuText, regionScaleText } from '../app/scaleText'
 import type { ScaleCheck } from '../core/model'
@@ -60,7 +64,7 @@ import { ProgressPanel } from './progress'
 import { fontsDialog } from './fontsDialog'
 import { type FontSettings, loadFontSettings, replacementMap, saveFontSettings } from '../app/fonts'
 import { flattenTree, renderTree, type TreeRow } from './tree'
-import { DIM_MAX, isAreaKind } from '../core/model'
+import { DIM_MAX, isAreaKind, isCounted, isPending } from '../core/model'
 import { type Clip, makeClip } from '../core/clipboard'
 import { findOverlaps, type Overlap } from '../core/overlaps'
 import { DERIVED_KINDS, DERIVED_UNIT, type DerivedKind, derivedOf, isDim, lineHeight, lineWidth, normDim } from '../core/derived'
@@ -75,7 +79,7 @@ import { reportDialog } from './reportDialog'
 import { errorLogDialog } from './errorLogDialog'
 import { ErrorLog, type LogArea } from '../app/errorLog'
 import { calcFor } from '../core/workbook'
-import { type CheckIssue, projectChecks } from '../core/checks'
+import { checkCounts, type CheckIssue, projectChecks } from '../core/checks'
 import { projectXlsx, type ReportKind } from '../core/report'
 import { quantitiesJson } from '../core/quantities'
 import { installRibbonFit, ribbonButton, ribbonGroup } from './ribbon'
@@ -140,6 +144,8 @@ const MODE_TIP = { points: 'cmd.byPoints.tip', rect: 'cmd.byRect.tip', object: '
 const ROOM_GAP_KEY = 'quantlibre.roomGap'
 /** Monochrome drawing, per viewer. */
 const MONO_KEY = 'quantlibre.monochrome'
+/** Most pages of a PDF read again for comparing two revisions (each one takes a few seconds). */
+const MAX_PDF_COMPARE = 60
 /** Templates of groups and zones, kept in this browser (IndexedDB meta). */
 const TEMPLATES_META = 'templates'
 /** Sub-folder of the drawing tree for xref files, inside the folder of the drawing that refers to them (a name, not translated). */
@@ -570,6 +576,19 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       disabledTip: () => 'why.noComparison'
     },
     {
+      id: 'rev.overlay',
+      label: 'rev.cmd.overlay',
+      tip: 'rev.cmd.overlay.tip',
+      icon: 'layers',
+      run: () => void toggleOverlay(),
+      checked: () => !!session.state.overlayRevision,
+      enabled: () => {
+        const d = session.state.drawingId ? store.drawing(session.state.drawingId) : undefined
+        return !!session.state.overlayRevision || (!!d && !session.state.viewingRevisionId && drawingKind(d.name) === 'cad' && store.revisionsOf(d).length > 1)
+      },
+      disabledTip: () => 'why.noComparison'
+    },
+    {
       id: 'rev.next',
       label: 'rev.cmd.next',
       tip: 'rev.cmd.next.tip',
@@ -631,6 +650,13 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       run: () => releasesDialog()
     },
     {
+      id: 'rev.totals',
+      label: 'rev.cmd.totals',
+      tip: 'rev.cmd.totals.tip',
+      icon: 'report',
+      run: () => openTotals(session.state.drawingId)
+    },
+    {
       id: 'rev.filter',
       label: 'rev.cmd.filter',
       tip: 'rev.cmd.filter.tip',
@@ -646,6 +672,22 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       run: () => void backToCurrent(),
       enabled: () => !!session.state.viewingRevisionId,
       disabledTip: () => 'why.notOldRevision'
+    },
+    {
+      id: 'ln.status', edits: true,
+      label: 'cmd.lineStatus',
+      tip: 'cmd.lineStatus.tip',
+      icon: 'checklist',
+      menu: () => statusMenuEntries(session.state.selectedLineIds),
+      enabled: () => session.state.selectedLineIds.length > 0 && !session.state.viewingRevisionId,
+      disabledTip: () => (session.state.viewingRevisionId ? 'why.oldRevision' : 'why.noSelection')
+    },
+    {
+      id: 'ln.statuses', edits: true,
+      label: 'cmd.statuses',
+      tip: 'cmd.statuses.tip',
+      icon: 'properties',
+      run: () => statusesDialog()
     },
     { id: 'ms.byPoints', label: 'cmd.byPoints', tip: 'cmd.byPoints.tip', icon: 'area', run: () => setMode('points'), checked: () => session.state.mode === 'points' },
     { id: 'ms.byRect', label: 'cmd.byRect', tip: 'cmd.byRect.tip', icon: 'rectangle', run: () => setMode('rect'), checked: () => session.state.mode === 'rect' },
@@ -895,6 +937,21 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       disabledTip: () => (session.state.viewingRevisionId ? 'why.oldRevision' : 'why.noSelection')
     },
     {
+      id: 'ln.exclude',
+      edits: true,
+      label: 'cmd.excludeLines',
+      tip: 'cmd.excludeLines.tip',
+      icon: 'excluded',
+      run: () => toggleExcluded(session.state.selectedLineIds),
+      checked: () => {
+        const sel = new Set(session.state.selectedLineIds)
+        const lines = store.project.lines.filter(l => sel.has(l.id))
+        return lines.length > 0 && lines.every(l => l.excluded)
+      },
+      enabled: () => session.state.selectedLineIds.length > 0 && !session.state.viewingRevisionId,
+      disabledTip: () => (session.state.viewingRevisionId ? 'why.oldRevision' : 'why.noSelection')
+    },
+    {
       id: 'drw.multiplier',
       edits: true,
       label: 'cmd.drawingMultiplier',
@@ -1028,7 +1085,11 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           status(t('status.exportFailed', { error: (e as Error).message }), 'error', undefined, 'export')
         }
       },
-      kind
+      kind,
+      (() => {
+        const c = checkCounts(currentChecks())
+        return { ...c, open: () => showBottomTab('checks') }
+      })()
     )
   }
 
@@ -1144,7 +1205,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   const fitRibbonNow = installRibbonFit($('#ribbon'))
   $('#wbView').append(wbPane.el)
   renderLogStatus()
-  $('#cad').classList.toggle('mono', !!session.state.monochrome)
+  $('#cad').classList.toggle('mono', !!session.state.monochrome && !session.state.overlayRevision)
   translateStatic()
   const shell = $('.shell')
   const progress = new ProgressPanel($('#busy'))
@@ -1246,6 +1307,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       return l?.drawingId === drawingId && l.layoutId === layoutId
     })
     session.set({ layoutId, selectedLineIds: keep })
+    if (comparison) void followOverlay()
+    const rvNow = session.state.revisionView
+    const dNow = store.drawing(drawingId)
+    if (dNow && session.state.showChanges && rvNow?.drawingId === drawingId && pageNotCompared(rvNow, layoutId)) void ensureRevisionView(dNow)
     // a PDF page asked for twice: the status bar may be stale
     renderSheetStatus()
     // each PDF page shown is a new document: apply its kept view again
@@ -1299,10 +1364,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     // the other tabs learn which state is the latest before it is saved (a tab taking over waits for it)
     lock.announceChanged(p.id, p.rev ?? 0)
   })
-  // a change refused because another tab edits the project: said in the status bar, not thrown at the user
+  // a change the store refuses (another tab edits the project, a locked status): said in the status bar, not thrown at the user
   const refusedReadOnly = (e: unknown) => {
-    if (!(e instanceof ReadOnlyError)) return false
-    status(t('err.readOnly'), 'warn')
+    if (!(e instanceof RefusedError)) return false
+    status(e.message, 'warn')
     return true
   }
   window.addEventListener('error', e => {
@@ -2503,11 +2568,13 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (!session.state.selectedLineIds.includes(l.id)) session.set({ selectedLineIds: [l.id] })
     const at = { x: e.clientX, y: e.clientY }
     const zones: MenuEntry[] = store.project.zoneCategories.some(c => c.zones.length) && !session.state.viewingRevisionId ? [{ label: t('cmd.setZone'), icon: 'zones', run: () => setZonesMenu(at, session.state.selectedLineIds) }] : []
+    if (!session.state.viewingRevisionId) zones.push({ label: t('cmd.lineStatus'), icon: 'checklist', disabled: store.readOnly, run: () => openMenu(at, statusMenuEntries(session.state.selectedLineIds), { minWidth: 200 }) })
     openMenu(at, [
       ...(l.review ? [cmds.item('rev.accept')] : []),
       ...(l.origin ? [cmds.item('rev.restore')] : []),
       ...(l.method === 'manual' ? [cmds.item('ln.editManual')] : []),
       cmds.item('ln.multiplier'),
+      cmds.item('ln.exclude'),
       cmds.item('ln.dims'),
       ...(l.cutouts?.length ? [cmds.item('ln.removeCutouts')] : []),
       ...(selectedAreas() >= 2 ? [cmds.item('ln.mergeAreas')] : []),
@@ -2738,7 +2805,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   function setMonochrome(v: boolean) {
     session.set({ monochrome: v })
     writeLs(MONO_KEY, v)
-    $('#cad').classList.toggle('mono', v)
+    // two revisions in colour: grey-scale waits until they are off
+    $('#cad').classList.toggle('mono', v && !session.state.overlayRevision)
     cmds.refresh()
   }
   function hasWorkArea() {
@@ -2848,8 +2916,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const bytes = data ?? (await file.arrayBuffer())
     if ((await sha256Hex(bytes)) === d.fileId) return status(t('rev.sameFile', { name: drawingTitle(d) }), 'warn')
     const cur = store.currentRevision(d)
-    // PDF pages and pictures have no object handles: no comparison, every measurement is to be checked
-    const comparable = kind === 'cad'
+    // a picture has no objects: no comparison, every measurement is to be checked; PDF pages are compared by geometry
+    const comparable = kind !== 'image'
     const label = h('input', { value: nextRevisionLabel(store.revisionsOf(d).map(r => r.label)), maxlength: '40' })
     const note = h('input', { maxlength: '500', placeholder: t('rev.notePh') })
     const cmp = h('input', { type: 'checkbox', checked: true })
@@ -2873,17 +2941,25 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     let summary: Revision['summary']
     let map: Record<string, string> | undefined
     let reviews: ReturnType<typeof reviewLines> | undefined
+    let xrefReviews: ReturnType<typeof reviewByXref> = []
+    let notCompared = 0
+    let unreadHosts = 0
+    let hosts = 0
     const newLabel = label.value.trim() || '?'
     setBusy(t('rev.comparing', { name: drawingTitle(d) }))
     try {
-      // the previous revision on screen is compared as loaded; otherwise it is read aside
-      const onScreen = comparable && cmp.checked && session.state.drawingId === d.id && !session.state.viewingRevisionId && shownFileId === d.fileId && engine.isOpen
+      // the previous revision on screen is compared as loaded; otherwise it is read aside (a PDF always is)
+      const onScreen = kind === 'cad' && comparable && cmp.checked && session.state.drawingId === d.id && !session.state.viewingRevisionId && shownFileId === d.fileId && engine.isOpen
       const prevSrc = comparable && cmp.checked && !onScreen ? await readDrawingData(d, true) : undefined
       if ((onScreen || prevSrc) && engine.digest) {
-        const prev = await engine.digest(prevSrc ? { name: d.name, data: prevSrc.data } : undefined)
-        const next = await engine.digest({ name: file.name, data: bytes })
-        const diff = diffDigests(prev, next)
-        reviews = reviewLines(store.project.lines.filter(l => l.drawingId === d.id), diff, next, sheet => sheetTolerance(sheet, next))
+        const sheets = kind === 'pdf' ? pdfPagesToCompare(d) : undefined
+        const prev = await engine.digest(prevSrc ? { name: d.name, data: prevSrc.data } : undefined, undefined, { sheets })
+        const next = await engine.digest({ name: file.name, data: bytes }, undefined, { sheets })
+        const diff = kind === 'pdf' ? diffByGeometry(prev, next) : compareDigests(prev, next)
+        // a PDF: only the pages read from both files say anything; measurements on the others are to be checked
+        const compared = kind === 'pdf' ? (prev.comparedSheets ?? []).filter(id => next.comparedSheets?.includes(id)) : undefined
+        reviews = reviewLines(store.project.lines.filter(l => l.drawingId === d.id), diff, next, sheet => sheetTolerance(sheet, next), { byArea: kind === 'pdf', compared })
+        notCompared = reviews.filter(r => r.reason === 'notCompared').length
         map = sheetMap(prev, next)
         summary = {
           added: diff.added.length,
@@ -2891,12 +2967,19 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           deleted: diff.deleted.length,
           handleMatch: Math.round(diff.handleMatch * 1000) / 1000,
           check: reviews.filter(r => r.status === 'check').length,
-          invalid: reviews.filter(r => r.status === 'invalid').length
+          invalid: reviews.filter(r => r.status === 'invalid').length,
+          ...(diff.method ? { method: diff.method } : {})
         }
         view = { drawingId: d.id, label: newLabel, prev, next, diff }
+        if (kind === 'cad' && diff.added.length + diff.deleted.length + diff.modified.length) {
+          const found = await xrefHostReviews(d, diff, prev, next)
+          xrefReviews = found.reviews
+          hosts = found.hosts
+          unreadHosts = found.unread
+        }
       }
       const rec = await local.putFile(file.name, bytes)
-      store.addRevision(d.id, { fileId: rec.id, name: file.name, size: rec.size }, { label: newLabel, note: note.value, summary, sheetMap: map, reviews, renumbered: view?.diff.renumbered })
+      store.addRevision(d.id, { fileId: rec.id, name: file.name, size: rec.size }, { label: newLabel, note: note.value, summary, sheetMap: map, reviews, renumbered: view?.diff.renumbered, xrefReviews })
     } catch (e) {
       status(t('rev.failed', { error: errorText(e) }), 'error')
       return
@@ -2911,17 +2994,94 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     await openDrawing(d.id)
     await keepView(keep)
     await checkMissing()
-    const xrefNote = view && (view.prev.xrefs?.length || view.next.xrefs?.length) ? ` ${t('rev.xrefNote')}` : ''
+    const xrefNote = (view && (view.prev.xrefs?.length || view.next.xrefs?.length) ? ` ${t('rev.xrefNote')}` : '') + (xrefReviews.length ? ` ${t('rev.xrefFlagged', { n: xrefReviews.length, hosts })}` : '')
+    const unreadNote = unreadHosts ? ` ${t('rev.xrefUnread', { n: unreadHosts })}` : ''
+    const pagesNote = notCompared ? ` ${t('rev.notCompared', { n: notCompared, max: MAX_PDF_COMPARE })}` : ''
     if (summary)
       status(
         (summary.added + summary.modified + summary.deleted === 0
           ? t('rev.doneNoChanges', { label: newLabel, n: flagged })
-          : t('rev.doneChanges', { label: newLabel, changes: summary.added + summary.modified + summary.deleted, touched: summary.check + summary.invalid, n: flagged })) + xrefNote,
+          : t('rev.doneChanges', { label: newLabel, changes: summary.added + summary.modified + summary.deleted, touched: summary.check + summary.invalid, n: flagged })) + xrefNote + unreadNote + pagesNote,
         flagged ? 'warn' : 'info',
         undoAction()
       )
     else status(t('rev.doneNoCompare', { label: newLabel, n: flagged }), flagged ? 'warn' : 'info', undoAction())
-    if (summary && summary.handleMatch < LOW_HANDLE_MATCH) status(t('rev.lowMatch', { pct: Math.round(summary.handleMatch * 100) }), 'warn')
+    if (summary?.method === 'geometry' && kind === 'cad') status(t('rev.byGeometry', { pct: Math.round(summary.handleMatch * 100) }), summary.handleMatch < LOW_HANDLE_MATCH ? 'warn' : 'info')
+    else if (summary && summary.handleMatch < LOW_HANDLE_MATCH) status(t(kind === 'pdf' ? 'rev.lowMatchPdf' : 'rev.lowMatch', { pct: Math.round(summary.handleMatch * 100) }), 'warn')
+  }
+
+  /** Digests of drawings read aside, by file: the drawings that may insert a reference are read once a session. */
+  const hostDigests = new Map<string, Promise<DrawingDigest>>()
+
+  /**
+   * Measurements of other drawings touched by a new revision of `d` as their external reference: every DWG/DXF
+   * drawing with measurements is read aside (once per file a session) to find its inserts of `d`.
+   */
+  async function xrefHostReviews(d: DrawingRef, diff: Parameters<typeof xrefChangesIn>[2], prev: DrawingDigest, next: DrawingDigest) {
+    const reviews: ReturnType<typeof reviewByXref> = []
+    let hosts = 0
+    const unread = new Set<string>()
+    const p = store.project
+    const measured = new Set(p.lines.map(l => l.drawingId))
+    const candidates = p.drawings.filter(x => x.id !== d.id && x.fileId && measured.has(x.id) && drawingKind(x.name) === 'cad')
+    /** The digest of a drawing of the project, read aside once a session; a file that cannot be read is noted. */
+    const digestOf = async (x: DrawingRef): Promise<DrawingDigest | undefined> => {
+      const fileId = x.fileId
+      if (!fileId) return undefined
+      let digest = hostDigests.get(fileId)
+      if (!digest) {
+        digest = (async () => {
+          const f = await local.getFile(fileId)
+          if (!f) throw new Error('missing')
+          return engine.digest!({ name: x.name, data: f.data })
+        })()
+        hostDigests.set(fileId, digest)
+        digest.catch(() => hostDigests.delete(fileId))
+      }
+      return digest.catch(() => void unread.add(x.id))
+    }
+    const inner = new Map<string, DrawingDigest>()
+    const keyOf = (x: XrefInsert) => `${x.name}|${x.path ?? ''}`
+    const loadInner = async (digest: DrawingDigest, depth: number, path: Set<string>) => {
+      if (depth <= 1) return
+      for (const x of digest.xrefInserts ?? []) {
+        const ref = store.drawingByBaseName(xrefBaseName(x.name)) ?? (x.path ? store.drawingByBaseName(xrefBaseName(x.path)) : undefined)
+        if (!ref || ref.id === d.id || path.has(ref.id) || inner.has(keyOf(x))) continue
+        const sub = await digestOf(ref)
+        if (!sub) continue
+        inner.set(keyOf(x), sub)
+        await loadInner(sub, depth - 1, new Set([...path, ref.id]))
+      }
+    }
+    let k = 0
+    for (const host of candidates) {
+      setBusy(t('rev.xrefHosts', { k: ++k, n: candidates.length, name: drawingTitle(host) }))
+      const hd = await digestOf(host)
+      if (!hd?.xrefInserts?.length) continue
+      await loadInner(hd, 4, new Set([host.id]))
+      const inserts = insertsOfXref(hd, d.name, x => inner.get(keyOf(x)))
+      if (!inserts.length) continue
+      const changes = xrefChangesIn(hd, d.name, diff, prev, next, inserts)
+      const found = reviewByXref(
+        p.lines.filter(l => l.drawingId === host.id),
+        changes,
+        sheet => sheetTolerance(sheet, hd)
+      )
+      if (found.length) hosts++
+      reviews.push(...found)
+    }
+    return { reviews, hosts, unread: unread.size }
+  }
+
+  /**
+   * The pages of a PDF drawing worth comparing: those with measurements, in page order, then the one on screen; at
+   * most `MAX_PDF_COMPARE` (a few seconds each). Measurements on pages beyond are marked to be checked.
+   */
+  function pdfPagesToCompare(d: DrawingRef): string[] {
+    const num = (id: string) => Number(id.slice(5))
+    const measured = [...new Set(store.project.lines.filter(l => l.drawingId === d.id).map(l => l.layoutId))].filter(id => /^page-\d+$/.test(id)).sort((a, b) => num(a) - num(b))
+    const shown = session.state.drawingId === d.id && session.state.layoutId && /^page-\d+$/.test(session.state.layoutId) ? [session.state.layoutId] : []
+    return [...new Set([...measured, ...shown])].slice(0, MAX_PDF_COMPARE)
   }
 
   /**
@@ -2933,24 +3093,118 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const d = s.drawingId ? store.drawing(s.drawingId) : undefined
     if (!d) return
     const cur = store.currentRevision(d)
-    if (s.revisionView?.drawingId === d.id && s.revisionView.label === cur.label) return session.set({ showChanges: !s.showChanges })
+    const rv = s.revisionView
+    if (rv?.drawingId === d.id && rv.label === cur.label && !pageNotCompared(rv, s.layoutId)) return session.set({ showChanges: !s.showChanges })
+    if (await ensureRevisionView(d)) session.set({ showChanges: true })
+  }
+
+  /** A PDF page that the comparison kept in the session has not read (it was made on other pages). */
+  function pageNotCompared(rv: RevisionView, layoutId: string | undefined): boolean {
+    return !!layoutId && !!rv.next.comparedSheets && !rv.next.comparedSheets.includes(layoutId)
+  }
+
+  /** Two digests of PDF pages as one (pages compared at different times). */
+  function mergePages(a: DrawingDigest, b: DrawingDigest): DrawingDigest {
+    const pages = new Set(b.comparedSheets ?? [])
+    const spaces = new Set(Object.entries(b.sheets).filter(([, id]) => pages.has(id)).map(([name]) => name))
+    return {
+      ...a,
+      objects: [...a.objects.filter(o => !spaces.has(o.space)), ...b.objects],
+      sheets: { ...a.sheets, ...b.sheets },
+      comparedSheets: [...new Set([...(a.comparedSheets ?? []), ...(b.comparedSheets ?? [])])]
+    }
+  }
+
+  /** The previous revision of a drawing and its file, if it has one. */
+  function previousRevision(d: DrawingRef): Revision | undefined {
+    const cur = store.currentRevision(d)
     const list = store.revisionsOf(d)
-    const prevRev = list[list.findIndex(r => r.id === cur.id) - 1]
-    if (!prevRev || !engine.digest || shownFileId !== d.fileId) return
-    if (drawingKind(d.name) !== 'cad') return status(t('rev.noCompareKind'), 'warn')
+    return list[list.findIndex(r => r.id === cur.id) - 1]
+  }
+
+  /** The comparison of the open drawing with its previous revision: kept in the session, made when missing. */
+  async function ensureRevisionView(d: DrawingRef): Promise<RevisionView | undefined> {
+    const s = session.state
+    const cur = store.currentRevision(d)
+    const kept = s.revisionView?.drawingId === d.id && s.revisionView.label === cur.label ? s.revisionView : undefined
+    if (kept && !pageNotCompared(kept, s.layoutId)) return kept
+    const prevRev = previousRevision(d)
+    if (!prevRev || !engine.digest || shownFileId !== d.fileId) return undefined
+    const kind = drawingKind(d.name)
+    if (kind === 'image') return void status(t('rev.noCompareKind'), 'warn')
     const f = await local.getFile(prevRev.fileId)
-    if (!f) return status(t('rev.fileMissing', { label: prevRev.label }), 'error')
+    if (!f) return void status(t('rev.fileMissing', { label: prevRev.label }), 'error')
     setBusy(t('rev.comparing', { name: drawingTitle(d) }))
     try {
-      const prev = await engine.digest({ name: prevRev.name, data: f.data })
-      const next = await engine.digest()
-      if (session.state.drawingId !== d.id) return
-      session.set({ revisionView: { drawingId: d.id, label: cur.label, prev, next, diff: diffDigests(prev, next) }, showChanges: true })
+      const sheets = kind === 'pdf' && s.layoutId ? [s.layoutId] : undefined
+      const prev = await engine.digest({ name: prevRev.name, data: f.data }, undefined, { sheets })
+      const next = await engine.digest(undefined, undefined, { sheets })
+      if (session.state.drawingId !== d.id) return undefined
+      const p2 = kept ? mergePages(kept.prev, prev) : prev
+      const n2 = kept ? mergePages(kept.next, next) : next
+      const view: RevisionView = { drawingId: d.id, label: cur.label, prev: p2, next: n2, diff: kind === 'pdf' ? diffByGeometry(p2, n2) : compareDigests(p2, n2) }
+      session.set({ revisionView: view })
+      return view
     } catch (e) {
       status(t('rev.failed', { error: errorText(e) }), 'error')
+      return undefined
     } finally {
       setBusy(undefined)
     }
+  }
+
+  // two revisions in colour (the engine draws them; `overlayRevision` = the drawing id while it is on)
+  let comparison: { drawingId: string; display: ComparisonDisplay } | undefined
+
+  /** Show / hide the previous revision drawn over the current one in colour (DWG/DXF). */
+  async function toggleOverlay() {
+    const s = session.state
+    const d = s.drawingId ? store.drawing(s.drawingId) : undefined
+    if (s.overlayRevision || !d) return stopOverlay()
+    if (drawingKind(d.name) !== 'cad' || !engine.showComparison) return status(t('rev.overlayCad'), 'warn')
+    const prevRev = previousRevision(d)
+    const view = await ensureRevisionView(d)
+    const f = prevRev && (await local.getFile(prevRev.fileId))
+    if (!view || !f || session.state.drawingId !== d.id) return
+    // colours go by top-level object: a change inside a block would colour the whole insert (often most of the
+    // plan), so those are shown by the boxes of "Show changes" instead
+    const topLevel = (h: string) => !h.includes('/')
+    const display: ComparisonDisplay = {
+      prev: { name: prevRev.name, data: f.data },
+      added: view.diff.added.filter(o => topLevel(o.h)).map(o => o.h),
+      modified: view.diff.modified.filter(m => topLevel(m.after.h)).map(m => m.after.h),
+      removed: [...view.diff.deleted.filter(o => topLevel(o.h)).map(o => o.h), ...view.diff.modified.filter(m => topLevel(m.before.h)).map(m => m.before.h)]
+    }
+    const nested = view.diff.added.length + view.diff.deleted.length + view.diff.modified.length - display.added.length - display.modified.length - (display.removed.length - view.diff.modified.filter(m => topLevel(m.before.h)).length)
+    comparison = { drawingId: d.id, display }
+    session.set({ overlayRevision: d.id, ...(nested > 0 ? { showChanges: true } : {}) })
+    $('#cad').classList.remove('mono')
+    setBusy(t('rev.overlayBusy', { label: prevRev.label }))
+    try {
+      const r = await engine.showComparison(display)
+      status(t(r.overlay ? 'rev.overlayOn' : 'rev.overlayPaper', { label: prevRev.label }) + (nested > 0 ? ` ${t('rev.overlayNested', { n: nested })}` : ''))
+    } catch (e) {
+      status(t('rev.failed', { error: errorText(e) }), 'error')
+      void stopOverlay()
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  async function stopOverlay() {
+    if (!comparison && !session.state.overlayRevision) return
+    comparison = undefined
+    session.set({ overlayRevision: undefined })
+    $('#cad').classList.toggle('mono', !!session.state.monochrome)
+    await engine.showComparison?.(undefined).catch(() => undefined)
+  }
+
+  /** Another sheet of the compared drawing: the previous revision is drawn on the model sheet only. */
+  async function followOverlay() {
+    const s = session.state
+    if (!comparison) return
+    if (s.drawingId !== comparison.drawingId || s.viewingRevisionId) return stopOverlay()
+    await engine.showComparison?.(comparison.display).catch(() => undefined)
   }
 
   /** Show an older revision read only (measurements belong to the current one). */
@@ -3024,14 +3278,15 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             h('div', { class: 'muted' }, `${new Date(r.addedAt).toLocaleString(intlLocale())} · ${r.name}`),
             r.note ? h('div', null, r.note) : null,
             r.summary
-              ? h('div', { class: 'muted' }, t('rev.row.summary', { added: r.summary.added, modified: r.summary.modified, deleted: r.summary.deleted, check: r.summary.check, invalid: r.summary.invalid }))
+              ? h('div', { class: 'muted' }, t('rev.row.summary', { added: r.summary.added, modified: r.summary.modified, deleted: r.summary.deleted, check: r.summary.check, invalid: r.summary.invalid }) + (r.summary.method === 'geometry' ? ` · ${t('rev.row.byGeometry')}` : ''))
               : null
           ),
           h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); void viewRevision(d, r) } }, t('views.show')))
         )
       )
     )
-    const dlg = modal(t('rev.dlg.list', { name: drawingTitle(d) }), [body, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); pickRevisionFile(d) } }, icon('plus', 'ico xs'), t('rev.cmd.new')))], () => undefined, t('cmd.close'), false)
+    const totals = list.length > 1 ? h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); openTotals(d.id) } }, icon('report', 'ico xs'), t('rev.cmd.totals')) : null
+    const dlg = modal(t('rev.dlg.list', { name: drawingTitle(d) }), [body, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); pickRevisionFile(d) } }, icon('plus', 'ico xs'), t('rev.cmd.new')), totals)], () => undefined, t('cmd.close'), false)
     dlg.classList.add('wide')
     dlg.showModal()
   }
@@ -3055,6 +3310,20 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (!(await confirmDlg(t('rev.deleteInvalid.title'), t('rev.deleteInvalid.text', { n: list.length }), t('cmd.delete')))) return
     store.removeLines(list.map(l => l.id))
     status(t('status.linesDeleted', { n: list.length }), 'info', undoAction())
+  }
+
+  /** "Totals A → B": two releases, a release and now, or two revisions of a drawing. */
+  function openTotals(drawingId?: string) {
+    const ok = totalsDialog({
+      project: store.project,
+      now: id => (id ? store.drawingTotals(id) : store.groupTotals()),
+      drawingId,
+      save: (name, data) => {
+        download(`${safeFileName(name.replace(/\.xlsx$/, ''))}.xlsx`, new Blob([data as Uint8Array<ArrayBuffer>], { type: XLSX_TYPE }))
+        status(t('status.xlsxExported'))
+      }
+    })
+    if (!ok) status(t('totals.nothing'), 'warn')
   }
 
   /** Releases of the project: label, date, note and the group totals at that moment. */
@@ -3106,7 +3375,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         t('release.add')
       )
     )
-    const dlg = modal(t('release.title'), [h('p', { class: 'muted' }, t('release.intro')), pending ? h('p', { class: 'warntext' }, t('release.pendingNote', { n: pending })) : null, add, body].filter(Boolean) as Node[], () => undefined, t('cmd.close'), false)
+    const compare = list.length ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); openTotals() } }, icon('report', 'ico xs'), t('rev.cmd.totals'))) : null
+    const dlg = modal(t('release.title'), [h('p', { class: 'muted' }, t('release.intro')), pending ? h('p', { class: 'warntext' }, t('release.pendingNote', { n: pending })) : null, add, body, compare].filter(Boolean) as Node[], () => undefined, t('cmd.close'), false)
     dlg.classList.add('wide')
     dlg.showModal()
   }
@@ -3578,7 +3848,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     setReadOnly(state === 'view', false)
     if (state === 'edit') await local.saveProject(p, store.undoLog())
     collapsed = loadCollapsed()
-    session.set({ drawingId: undefined, layoutId: undefined, activeGroupId: p.groups[0]?.id, activeGroupFolderId: undefined, drawingFolderId: undefined, selectedLineIds: [], zoneFilter: {}, sheetFilter: undefined, viewingRevisionId: undefined, revisionView: undefined, showChanges: false })
+    session.set({ drawingId: undefined, layoutId: undefined, activeGroupId: p.groups[0]?.id, activeGroupFolderId: undefined, drawingFolderId: undefined, selectedLineIds: [], zoneFilter: {}, sheetFilter: undefined, statusFilter: undefined, overlayRevision: undefined, viewingRevisionId: undefined, revisionView: undefined, showChanges: false })
     renderRevisionBanner()
     missingBannerHidden = false
     await checkMissing()
@@ -3995,6 +4265,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   $('#filter').addEventListener('input', () => renderDrawings())
   // a measuring tool needs the left button: leave pan mode when one starts
   session.subscribe(s => {
+    // another drawing (or an older revision) on screen: the engine has dropped the colours with the document
+    if (comparison && (s.drawingId !== comparison.drawingId || s.viewingRevisionId)) void stopOverlay()
     if (s.tool !== 'idle' && navMode === 'pan') setNav('select')
     // measuring happens on the drawing
     if (s.tool !== 'idle' && mainView === 'workbook') showMainView('drawing')
@@ -4386,7 +4658,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   let lastKey = ''
   const scheduleRender = (force = false) => {
     const s = session.state
-    const key = [s.drawingId, s.layoutId, s.activeGroupId, s.activeGroupFolderId, s.drawingFolderId, (s.multiGroupIds ?? []).join(','), s.lineFilter, JSON.stringify(s.sheetFilter ?? null), s.viewingRevisionId, s.showChanges, s.selectedLineIds.join(','), s.mode, s.tool, JSON.stringify(s.zoneFilter), s.preview.points.length > 0, s.snapOn, s.ortho, s.polar, s.polarStep, !!s.workArea, !!s.overlaps, s.monochrome, s.countExact].join('|')
+    const key = [s.drawingId, s.layoutId, s.activeGroupId, s.activeGroupFolderId, s.drawingFolderId, (s.multiGroupIds ?? []).join(','), s.lineFilter, (s.statusFilter ?? []).join(','), s.overlayRevision, JSON.stringify(s.sheetFilter ?? null), s.viewingRevisionId, s.showChanges, s.selectedLineIds.join(','), s.mode, s.tool, JSON.stringify(s.zoneFilter), s.preview.points.length > 0, s.snapOn, s.ortho, s.polar, s.polarStep, !!s.workArea, !!s.overlaps, s.monochrome, s.countExact].join('|')
     if (!force && key === lastKey) return
     lastKey = key
     if (renderQueued) return
@@ -4835,7 +5107,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const q = quantityOf(p)
     for (const l of p.lines) {
       if (!matchesZones(l, s.zoneFilter)) continue
-      if (!l.review) {
+      if (isCounted(l)) {
         totals.set(l.groupId, (totals.get(l.groupId) ?? 0) + q(l))
         const d = derivedOf(p, l, store.group(l.groupId))
         const f = l.value ? q(l) / l.value : 1
@@ -4844,7 +5116,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         derivedSums.set(l.groupId, sums)
       }
       counts.set(l.groupId, (counts.get(l.groupId) ?? 0) + 1)
-      if (l.method === 'manual' && !l.review) manuals.set(l.groupId, (manuals.get(l.groupId) ?? 0) + 1)
+      if (l.method === 'manual' && isCounted(l)) manuals.set(l.groupId, (manuals.get(l.groupId) ?? 0) + 1)
     }
     const tree = buildTree(p.groupFolders, p.groups, g => g.parentId)
     const rows = flattenTree(
@@ -5013,7 +5285,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     // derived quantities (perimeter, wall area, volume…) get a column each when a shown measurement has one
     const derivedOfLine = new Map(all0().map(l => [l.id, derivedOf(p, l, store.group(l.groupId))]))
     const dKinds = DERIVED_KINDS.filter(k => [...derivedOfLine.values()].some(d => d[k] !== undefined))
-    const cols = 7 + cats.length + (multi ? 1 : 0) + (rounds ? 1 : 0) + (withFactor ? 2 : 0) + dKinds.length
+    // the check status gets a column once a measurement has one beyond the first (or the table is filtered by it)
+    const withStatus = usesStatuses(p) || !!s.statusFilter?.length
+    const cols = 7 + cats.length + (multi ? 1 : 0) + (rounds ? 1 : 0) + (withFactor ? 2 : 0) + dKinds.length + (withStatus ? 1 : 0)
     replace(
       head,
       h(
@@ -5032,6 +5306,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         h('th', null, t('col.unit')),
         ...dKinds.map(k => h('th', { class: 'num derived' }, `${t(`derived.${k}`)}, ${t(`unit.${DERIVED_UNIT[k]}`)}`)),
         h('th', null, t('col.note')),
+        withStatus ? h('th', null, t('col.checkStatus')) : null,
         all0().some(l => l.review) ? h('th', null, t('col.status')) : null
       )
     )
@@ -5047,7 +5322,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           : ''
     if (!g && !folder && !multiSel) return replace(body, h('tr', null, h('td', { colspan: String(cols), class: 'empty' }, t('lines.pickGroup'))))
     const reviewing = all.some(l => l.review)
-    const lines = all.filter(l => matchesZones(l, s.zoneFilter) && inScope(l) && (s.lineFilter !== 'review' || l.review))
+    const lines = all.filter(l => matchesZones(l, s.zoneFilter) && inScope(l) && (s.lineFilter !== 'review' || l.review) && statusShown(l))
     const sel = new Set(s.selectedLineIds)
     const zoneName = (catId: string, zid?: string) => cats.find(c => c.id === catId)?.zones.find(z => z.id === zid)?.name ?? ''
     if (!lines.length) {
@@ -5064,7 +5339,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         return h(
           'tr',
           {
-            class: (sel.has(l.id) ? 'sel' : '') + (l.review ? ` rv-${l.review}` : ''),
+            class: (sel.has(l.id) ? 'sel' : '') + (l.review ? ` rv-${l.review}` : '') + (l.excluded ? ' excluded' : ''),
             dataset: { id: l.id },
             onclick: (e: MouseEvent) => {
               if (e.ctrlKey || e.metaKey) {
@@ -5103,7 +5378,15 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           ...cats.map(c => h('td', null, zoneName(c.id, l.zones[c.id]))),
           withFactor ? h('td', { class: 'num' + (l.method === 'manual' ? ' manual' : '') }, fmt(l.value, 3)) : null,
           withFactor ? h('td', { class: 'num factor', title: f !== 1 ? factorText(l) : '' }, f !== 1 ? `×${fmt(f, 4)}` : '') : null,
-          h('td', { class: 'num strong' + (l.method === 'manual' && !withFactor ? ' manual' : ''), title: l.manual && !isPlainManual(l.manual.input) ? `${manualText(l.manual.input)} = ${fmt(l.value, 6)}` : f !== 1 ? `${fmt(l.value, 6)} ${factorText(l)}` : '' }, fmt(q(l), 3)),
+          h(
+            'td',
+            {
+              class: 'num strong' + (l.method === 'manual' && !withFactor ? ' manual' : ''),
+              title: [l.excluded ? t('lines.excluded.tip') : '', l.manual && !isPlainManual(l.manual.input) ? `${manualText(l.manual.input)} = ${fmt(l.value, 6)}` : f !== 1 ? `${fmt(l.value, 6)} ${factorText(l)}` : ''].filter(Boolean).join('\n')
+            },
+            l.excluded ? icon('excluded', 'ico xs exclico') : null,
+            h('span', { class: 'qty' }, fmt(q(l), 3))
+          ),
           rounds ? h('td', { class: 'num' }, roundedText(q(l))) : null,
           h('td', { class: 'muted' }, t(`unit.${kindOf(l)}`)),
           ...dKinds.map(k => {
@@ -5111,6 +5394,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             return h('td', { class: 'num derived' }, v === undefined ? '' : fmt(v * f, 3))
           }),
           h('td', { class: 'note' }, l.note ?? ''),
+          withStatus ? h('td', null, statusChip(l)) : null,
           reviewing
             ? h(
                 'td',
@@ -5122,14 +5406,17 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       }),
       kinds.size === 1
         ? (() => {
-            const sum = lines.reduce((a, l) => a + (l.review ? 0 : q(l)), 0)
-            const pend = lines.filter(l => l.review)
+            const counted = lines.filter(isCounted)
+            const sum = counted.reduce((a, l) => a + q(l), 0)
+            const pend = lines.filter(isPending)
+            const excl = lines.filter(l => l.excluded)
             const unit = t(`unit.${[...kinds][0]}`)
-            const man = lines.filter(l => l.method === 'manual' && !l.review)
+            const man = counted.filter(l => l.method === 'manual')
             const caption =
-              t('lines.total', { n: lines.length - pend.length }) +
+              t('lines.total', { n: counted.length }) +
               (man.length ? ` · ${t('lines.manual', { n: man.length, value: fmt(man.reduce((a, l) => a + q(l), 0), 3), unit })}` : '') +
-              (pend.length ? ` · ${t('lines.pending', { n: pend.length, value: fmt(pend.reduce((a, l) => a + q(l), 0), 3), unit })}` : '')
+              (pend.length ? ` · ${t('lines.pending', { n: pend.length, value: fmt(pend.reduce((a, l) => a + q(l), 0), 3), unit })}` : '') +
+              (excl.length ? ` · ${t('lines.excludedSum', { n: excl.length, value: fmt(excl.reduce((a, l) => a + q(l), 0), 3), unit })}` : '')
             return h(
               'tr',
               { class: 'sum' },
@@ -5138,10 +5425,11 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
               rounds ? h('td', { class: 'num' }, roundedText(sum)) : null,
               h('td', null, unit),
               ...dKinds.map(k => {
-                const counted = lines.filter(l => !l.review && derivedOfLine.get(l.id)?.[k] !== undefined)
-                return h('td', { class: 'num derived' }, counted.length ? fmt(counted.reduce((a, l) => a + derivedOfLine.get(l.id)![k]! * factor(l), 0), 3) : '')
+                const withK = counted.filter(l => derivedOfLine.get(l.id)?.[k] !== undefined)
+                return h('td', { class: 'num derived' }, withK.length ? fmt(withK.reduce((a, l) => a + derivedOfLine.get(l.id)![k]! * factor(l), 0), 3) : '')
               }),
-              h('td')
+              h('td'),
+              withStatus ? h('td') : null
             )
           })()
         : h('tr', { class: 'sum' }, h('td', { colspan: String(cols) }, t('lines.mixedKinds', { n: lines.length })))
@@ -5166,7 +5454,117 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
 
   function clearTableFilters(reveal = false) {
     revealRow = reveal
-    session.set({ zoneFilter: {}, sheetFilter: undefined, lineFilter: 'all' })
+    session.set({ zoneFilter: {}, sheetFilter: undefined, lineFilter: 'all', statusFilter: undefined })
+  }
+
+  /** Whether the check status filter of the table lets this measurement through. */
+  function statusShown(l: MeasureLine): boolean {
+    const f = session.state.statusFilter
+    return !f?.length || f.includes(statusOf(store.project, l).id)
+  }
+
+  /** A coloured dot and the name of a measurement's check status (a lock when it freezes the measurement). */
+  function statusChip(l: MeasureLine): Node {
+    const st = statusOf(store.project, l)
+    return h('span', { class: 'statuschip', dataset: st.locks ? { tip: t('lineStatus.locks.tip') } : {} }, h('span', { class: 'sdot', style: `background:${st.color}` }), statusName(st), st.locks ? icon('lock', 'ico xs') : null)
+  }
+
+  /** Menu of the check statuses for measurements: the one they all have is checked. */
+  function statusMenuEntries(ids: readonly string[]): MenuEntry[] {
+    const set = new Set(ids)
+    const lines = store.project.lines.filter(l => set.has(l.id))
+    const cur = new Set(lines.map(l => statusOf(store.project, l).id))
+    return [
+      { header: t('cmd.lineStatus') },
+      ...statusesOf(store.project).map(st => ({ label: statusName(st) + (st.locks ? ` 🔒` : ''), icon: h('span', { class: 'ico sm menu-swatch', style: { background: st.color } }) as unknown as SVGElement, checked: cur.size === 1 && cur.has(st.id), disabled: !lines.length || store.readOnly, run: () => setLineStatus(ids, st.id) })),
+      'sep',
+      { label: t('cmd.statuses'), icon: 'properties', disabled: store.readOnly, run: () => statusesDialog() }
+    ]
+  }
+
+  function setLineStatus(ids: readonly string[], statusId: string) {
+    const st = statusesOf(store.project).find(x => x.id === statusId)
+    const n = store.setLineStatus(ids, statusId)
+    if (n && st) status(t('status.lineStatus', { n, status: statusName(st) }), 'info', undoAction())
+  }
+
+  /** Check status of the selected measurements in Details ("(different)" when they differ). */
+  function statusEditor(lines: MeasureLine[]): Node | null {
+    if (!lines.length || session.state.viewingRevisionId) return null
+    const MIXED = '?mixed'
+    const vals = new Set(lines.map(l => statusOf(store.project, l).id))
+    const value = vals.size > 1 ? MIXED : [...vals][0]
+    const sel = h(
+      'select',
+      { 'aria-label': t('col.checkStatus'), disabled: store.readOnly },
+      vals.size > 1 ? h('option', { value: MIXED, selected: true, disabled: true }, t('zones.mixed')) : null,
+      ...statusesOf(store.project).map(st => h('option', { value: st.id, selected: value === st.id }, statusName(st)))
+    )
+    sel.addEventListener('change', () => {
+      setLineStatus(lines.map(l => l.id), sel.value)
+      renderDetails()
+    })
+    const locked = lines.some(l => isLocked(store.project, l))
+    return h('div', { class: 'dzones' }, h('label', { class: 'dzrow', dataset: { tip: t('cmd.lineStatus.tip') } }, h('span', null, t('col.checkStatus')), sel, locked ? icon('lock', 'ico xs') : h('span')), locked ? h('p', { class: 'muted small' }, t('lineStatus.lockedNote')) : null)
+  }
+
+  /** The check statuses of the project: names, colours, which one freezes its measurements, order. */
+  function statusesDialog() {
+    type Row = { id: string; name: string; color: string; builtin?: 'draft' | 'checked' | 'approved'; locks: boolean; renamed: boolean }
+    let rows: Row[] = statusesOf(store.project).map(st => ({ id: st.id, name: statusName(st), color: st.color, builtin: st.builtin, locks: !!st.locks, renamed: false }))
+    const list = h('div', { class: 'statuslist' })
+    const counts = new Map<string, number>()
+    for (const l of store.project.lines) {
+      const id = statusOf(store.project, l).id
+      counts.set(id, (counts.get(id) ?? 0) + 1)
+    }
+    const render = () =>
+      replace(
+        list,
+        ...rows.map((r, i) => {
+          const name = h('input', { value: r.name, maxlength: '60', 'aria-label': t('lineStatus.name') })
+          name.addEventListener('input', () => {
+            r.name = name.value
+            r.renamed = true
+          })
+          const color = h('input', { type: 'color', value: r.color, 'aria-label': t('lineStatus.color') })
+          color.addEventListener('input', () => (r.color = color.value))
+          const locks = h('input', { type: 'checkbox', checked: r.locks, disabled: i === 0 })
+          locks.addEventListener('change', () => (r.locks = locks.checked))
+          const move = (d: number) => {
+            const j = i + d
+            if (j < 0 || j >= rows.length) return
+            ;[rows[i], rows[j]] = [rows[j], rows[i]]
+            if (rows[0].locks) rows[0].locks = false
+            render()
+          }
+          return h(
+            'div',
+            { class: 'statusrow' },
+            color,
+            name,
+            h('label', { class: 'radiorow', dataset: { tip: t(i === 0 ? 'lineStatus.firstNoLock' : 'lineStatus.locks.tip') } }, locks, h('span', null, t('lineStatus.locks'))),
+            h('span', { class: 'muted small' }, t('lineStatus.count', { n: counts.get(r.id) ?? 0 })),
+            h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('wb.up'), disabled: i === 0, onclick: () => move(-1) }, icon('arrowUp', 'ico xs')),
+            h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('wb.down'), disabled: i === rows.length - 1, onclick: () => move(1) }, icon('arrowDown', 'ico xs')),
+            h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('cmd.delete'), disabled: rows.length < 2, onclick: () => { rows = rows.filter(x => x !== r); if (rows[0].locks) rows[0].locks = false; render() } }, icon('trash', 'ico xs'))
+          )
+        })
+      )
+    render()
+    const add = h('button', { type: 'button', class: 'btn small', disabled: rows.length >= MAX_LINE_STATUSES, onclick: () => { if (rows.length >= MAX_LINE_STATUSES) return; rows.push({ id: newId(), name: t('lineStatus.new', { n: rows.length + 1 }), color: GROUP_COLORS[rows.length % GROUP_COLORS.length], locks: false, renamed: true }); render() } }, icon('plus', 'ico xs'), t('lineStatus.add'))
+    const dlg = modal(t('dlg.statuses'), [h('p', { class: 'muted' }, t('dlg.statuses.intro')), list, add], ok => {
+      if (!ok) return
+      // a standard status keeps its translated name until it is really renamed
+      const next = rows.map(r => {
+        const keep = r.builtin && (!r.renamed || r.name.trim() === t(`lineStatus.${r.builtin}`))
+        return { id: r.id, name: keep ? r.name.trim() || r.builtin! : r.name.trim(), color: r.color, builtin: keep ? r.builtin : undefined, locks: r.locks }
+      })
+      if (next.some(r => !r.name)) return status(t('lineStatus.emptyName'), 'warn')
+      if (store.setStatuses(next)) status(t('status.statuses'), 'info', undoAction())
+    })
+    dlg.classList.add('wide')
+    dlg.showModal()
   }
 
   /** The rounded quantity as the project rounds it (whole numbers, or two decimals). */
@@ -5263,7 +5661,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         const k = l.zones[c.id] ?? NO_ZONE
         const e = sums.get(k) ?? { n: 0, v: 0 }
         e.n++
-        if (!l.review) e.v += q(l)
+        if (isCounted(l)) e.v += q(l)
         sums.set(k, e)
       }
       const cur = p.currentZones[c.id]
@@ -5357,9 +5755,32 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       icon('chevronDown', 'ico xs')
     )
     scope.addEventListener('click', () => openScopeMenu(scope))
+    const sf = session.state.statusFilter ?? []
+    const statusChipBtn = usesStatuses(p) || sf.length
+      ? (() => {
+          const b = h(
+            'button',
+            { type: 'button', class: 'zfchip' + (sf.length ? ' on' : ''), dataset: { tip: t('lineStatus.filter.tip') } },
+            icon('checklist', 'ico xs'),
+            h('span', null, `${t('col.checkStatus')}: ${sf.length ? statusesOf(p).filter(st => sf.includes(st.id)).map(statusName).join(', ') : t('zones.all')}`),
+            icon('chevronDown', 'ico xs')
+          )
+          b.addEventListener('click', () => {
+            const toggle = (id: string) => {
+              const next = new Set(session.state.statusFilter ?? [])
+              if (next.has(id)) next.delete(id)
+              else next.add(id)
+              session.set({ statusFilter: next.size ? [...next] : undefined })
+            }
+            openMenu(b, [{ label: t('zones.all'), checked: !sf.length, run: () => session.set({ statusFilter: undefined }) }, 'sep', ...statusesOf(p).map(st => ({ label: statusName(st), checked: sf.includes(st.id), run: () => toggle(st.id) }))], { minWidth: 200 })
+          })
+          return b
+        })()
+      : null
     replace(
       $('#zoneFilterBar'),
       p.drawings.length ? scope : null,
+      statusChipBtn,
       ...cats.map(c => {
         const on = !!f[c.id]?.length
         const b = h(
@@ -5372,7 +5793,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         b.addEventListener('click', () => openZoneFilter(b, c))
         return b
       }),
-      active.length || scoped ? h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('zones.clearFilter'), dataset: { tip: t('zones.clearFilter') }, onclick: () => session.set({ zoneFilter: {}, sheetFilter: undefined }) }, icon('close', 'ico xs')) : null
+      active.length || scoped || sf.length ? h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('zones.clearFilter'), dataset: { tip: t('zones.clearFilter') }, onclick: () => session.set({ zoneFilter: {}, sheetFilter: undefined, statusFilter: undefined }) }, icon('close', 'ico xs')) : null
     )
     const tag = $('#groupFilterTag')
     tag.hidden = !active.length
@@ -5596,12 +6017,12 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       children.push(h('h4', null, t('det.selected')), kv(lr))
       if (l.method === 'manual' && !s.viewingRevisionId && !store.readOnly) children.push(h('p', null, h('button', { type: 'button', class: 'btn small', onclick: () => void editManual(l) }, icon('manual', 'ico sm'), t('cmd.editManual'))))
       if (l.cutouts?.length && !s.viewingRevisionId && !store.readOnly) children.push(h('p', null, h('button', { type: 'button', class: 'btn small', onclick: () => cmds.run('ln.removeCutouts') }, icon('undo', 'ico sm'), t('cmd.removeCutouts'))))
-      children.push(multiplierEditor([l]), dimsEditor([l]), lineZonesEditor([l]), note)
+      children.push(statusEditor([l]), multiplierEditor([l]), excludedEditor([l]), dimsEditor([l]), lineZonesEditor([l]), note)
       if (isEditable(l) && !s.viewingRevisionId) children.push(h('p', { class: 'muted small' }, t(g.kind === 'count' ? 'edit.hintCount' : 'edit.hint')))
     } else if (s.selectedLineIds.length > 1) {
       const ids = new Set(s.selectedLineIds)
       const sel = p.lines.filter(x => ids.has(x.id))
-      children.push(h('p', { class: 'muted' }, t('det.multi', { n: s.selectedLineIds.length })), multiplierEditor(sel), dimsEditor(sel), lineZonesEditor(sel))
+      children.push(h('p', { class: 'muted' }, t('det.multi', { n: s.selectedLineIds.length })), statusEditor(sel), multiplierEditor(sel), excludedEditor(sel), dimsEditor(sel), lineZonesEditor(sel))
     } else {
       // a group without a selected measurement: its total and derived quantities
       const g = activeGroup()
@@ -5654,6 +6075,34 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     )
   }
 
+  /** "Count in totals" of the selected measurements (indeterminate when they differ). */
+  function excludedEditor(lines: MeasureLine[]): Node | null {
+    if (!lines.length || session.state.viewingRevisionId) return null
+    const n = lines.filter(l => l.excluded).length
+    const box = h('input', { type: 'checkbox', checked: n === 0, disabled: store.readOnly })
+    box.indeterminate = n > 0 && n < lines.length
+    box.addEventListener('change', () => setExcluded(lines.map(l => l.id), !box.checked))
+    return h('div', { class: 'dzones dexcl' }, h('label', { class: 'dzrow', dataset: { tip: t('cmd.excludeLines.tip') } }, h('span', null, t('det.counted')), h('span', null, box), h('span')))
+  }
+
+  /** Leave measurements out of the totals, or count them again. */
+  function setExcluded(ids: readonly string[], excluded: boolean) {
+    try {
+      const n = store.setExcluded(ids, excluded)
+      if (n) status(t(excluded ? 'status.excluded' : 'status.included', { n }), 'info', undoAction())
+    } catch (e) {
+      status((e as Error).message, 'warn')
+      renderDetails()
+    }
+  }
+
+  /** "Not in totals" for the selected measurements: all of them excluded → count them again, else exclude them all. */
+  function toggleExcluded(ids: readonly string[]) {
+    const set = new Set(ids)
+    const lines = store.project.lines.filter(l => set.has(l.id))
+    if (lines.length) setExcluded(ids, !lines.every(l => l.excluded))
+  }
+
   /** Give measurements a multiplier typed by the user (empty — none). */
   function setLineMultiplier(ids: string[], text: string) {
     const m = text.trim() ? parseMultiplier(text) : 1
@@ -5703,13 +6152,19 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     return m !== undefined && m !== 1 ? h('span', { class: 'xtag multtag', dataset: { tip } }, `×${fmt(m, 4)}`) : null
   }
 
+  /** At most this many IDs pasted at once are looked up. */
+  const MAX_GOTO_IDS = 5000
+
   /**
-   * Go to a measurement by its ID (as in the CSV export): the whole ID or its beginning (at least 4 characters,
-   * when only one ID starts so). Its drawing and sheet open, the table shows its group and row.
+   * Go to a measurement by its ID (as in the CSV and Excel exports): the whole ID or its beginning (at least 4
+   * characters, when only one ID starts so). Its drawing and sheet open, the table shows its group and row.
+   * Several IDs (a column copied from Excel) select every measurement found, by whole IDs only.
    */
   async function gotoLineDialog() {
-    const v = await askText(t('dlg.gotoLine'), t('dlg.gotoLine.label'))
+    const v = await askText(t('dlg.gotoLine'), t('dlg.gotoLine.label'), '', { maxLength: MAX_GOTO_IDS * 40, list: true })
     if (!v) return
+    const keys = [...new Set(v.split(/[\s,;]+/).filter(Boolean))].slice(0, MAX_GOTO_IDS)
+    if (keys.length > 1) return gotoLines(keys)
     const key = v.trim().toLowerCase()
     const lines = store.project.lines
     let l = lines.find(x => x.id.toLowerCase() === key)
@@ -5721,7 +6176,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (!l) return status(t('status.gotoNone', { id: v.trim() }), 'warn')
     const target = l
     // the table shows its group, without the filters that would hide it
-    if (!matchesZones(target, session.state.zoneFilter) || !inScope(target) || (session.state.lineFilter === 'review' && !target.review)) clearTableFilters()
+    if (hiddenInTable(target)) clearTableFilters()
     if (layout.hideBottom) setLayout({ hideBottom: false })
     if (bottomTab !== 'lines') showBottomTab('lines')
     session.set({ activeGroupId: target.groupId, activeGroupFolderId: undefined, multiGroupIds: undefined, selectedLineIds: [target.id] })
@@ -5731,6 +6186,37 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     scheduleRender(true)
     const d = store.drawing(target.drawingId)
     status(t('status.gotoFound', { group: groupName(store.group(target.groupId)!), drawing: d ? drawingTitle(d) : '?', sheet: target.layoutName }))
+  }
+
+  /** Would the filters of the table hide this measurement? */
+  function hiddenInTable(l: MeasureLine): boolean {
+    return !matchesZones(l, session.state.zoneFilter) || !inScope(l) || (session.state.lineFilter === 'review' && !l.review) || !statusShown(l)
+  }
+
+  /** Several IDs: every measurement found is selected; the drawing and sheet of the first open and show them. */
+  async function gotoLines(keys: string[]) {
+    const byId = new Map(store.project.lines.map(l => [l.id.toLowerCase(), l]))
+    const found: MeasureLine[] = []
+    const missing: string[] = []
+    for (const k of keys) {
+      const l = byId.get(k.toLowerCase())
+      if (l) found.push(l)
+      else missing.push(k)
+    }
+    if (!found.length) return status(t('status.gotoNoneOf', { n: keys.length }), 'warn')
+    const first = found[0]
+    if (found.some(hiddenInTable)) clearTableFilters()
+    if (bottomTab !== 'lines') showBottomTab('lines')
+    const groups = [...new Set(found.map(l => l.groupId))]
+    await selectLine(first, true)
+    if (session.state.drawingId !== first.drawingId) return
+    session.set({ activeGroupId: groups.length === 1 ? groups[0] : undefined, activeGroupFolderId: undefined, multiGroupIds: groups.length > 1 ? groups : undefined, selectedLineIds: found.map(l => l.id) })
+    zoomToLines(found)
+    revealRow = true
+    scheduleRender(true)
+    const elsewhere = found.filter(l => l.drawingId !== first.drawingId || l.layoutId !== first.layoutId).length
+    const text = [t('status.gotoFoundMany', { n: found.length }), elsewhere ? t('status.gotoElsewhere', { n: elsewhere }) : '', missing.length ? t('status.gotoMissing', { n: missing.length, ids: missing.slice(0, 3).join(', ') + (missing.length > 3 ? '…' : '') }) : '']
+    status(text.filter(Boolean).join(' · '), missing.length ? 'warn' : 'info')
   }
 
   /** Turn the view of the sheet by 90° (this session; saved views keep their turn). */
@@ -5882,8 +6368,24 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (!vps.length && !store.scaleRegionsOf(drawingId, layoutId).some(r => r.viewportId)) return
     const done = store.viewportSheetDone(drawingId, layoutId)
     const measured = store.project.lines.some(l => l.drawingId === drawingId && l.layoutId === layoutId && l.method !== 'manual' && store.group(l.groupId)?.kind !== 'count')
-    const r = store.syncViewportRegions(drawingId, layoutId, model.id, vps, { create: !done && !measured && vps.length > 0, record: false })
     const key = `${drawingId}|${layoutId}`
+    // a new file with another viewport scale would change frozen measurements: nothing is changed, the user is told
+    // (the sheet still opens); "Regions from viewports" does it once their status allows
+    const lockedKey = `vpLocked|${key}`
+    let r: ReturnType<typeof store.syncViewportRegions>
+    try {
+      r = store.syncViewportRegions(drawingId, layoutId, model.id, vps, { create: !done && !measured && vps.length > 0, record: false })
+    } catch (e) {
+      if (!(e instanceof LockedError)) throw e
+      const message = t('status.viewportLocked', { sheet: cur.name, error: e.message })
+      setNotice(lockedKey, { kind: 'warning', title: t('notice.viewportLocked', { sheet: cur.name }), message })
+      if (!viewportHinted.has(lockedKey)) {
+        viewportHinted.add(lockedKey)
+        status(message, 'warn')
+      }
+      return cmds.refresh()
+    }
+    setNotice(lockedKey, undefined)
     if (r.recorded && r.changed) status(t('status.viewportRegionsChanged', { n: r.changed, sheet: cur.name }), 'warn', undoAction())
     else if (r.added) status(t('status.viewportRegions', { n: r.added, sheet: cur.name }))
     else if (!done && measured && vps.length && !viewportHinted.has(key)) {
@@ -6285,9 +6787,10 @@ function buildShell(cmds: Commands): HTMLElement {
       label: 'tab.revisions',
       groups: [
         { title: 'grp.revision', ctls: ['rev.new', 'rev.list', { stack: ['rev.back'] }] },
-        { title: 'grp.compare', ctls: ['rev.changes'] },
+        { title: 'grp.compare', ctls: ['rev.changes', 'rev.overlay'] },
         { title: 'grp.check', ctls: ['rev.next', 'rev.accept', { stack: ['rev.acceptUntouched', 'rev.deleteInvalid', 'rev.restore'] }, 'rev.filter'] },
-        { title: 'grp.release', ctls: ['rev.releases'] }
+        { title: 'grp.lineStatus', ctls: ['ln.status', { stack: ['ln.statuses'] }] },
+        { title: 'grp.release', ctls: ['rev.releases', 'rev.totals'] }
       ]
     },
     {

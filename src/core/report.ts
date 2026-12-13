@@ -1,12 +1,15 @@
 // The project as an Excel file, one report at a time, each for its reader:
 // - the workbook: the bill as it is priced (or only quantities, to be priced by others), headings summed by Excel;
 // - quantities by groups: the groups in their folders with what they give, optionally by zones;
-// - measurements: one row per measurement to check the quantities, with how and by whom when asked.
+// - measurements: one row per measurement to check the quantities (with the revision of its drawing and its ID, to
+//   find it in the app), with how and by whom when asked.
+// Each report is a snapshot: the project name and when it was made are on top of its sheet.
 // Columns with nothing in them are left out. Drawings and variables are extra sheets on request.
 // Numbers stay numbers (formatted by the cell style), headers are in the interface language. Pure: no DOM.
+import { statusName, statusOf, usesStatuses } from './lineStatus'
 import { intlLocale, t } from '../i18n'
-import type { DimensionGroup, MeasureLine, Project } from './model'
-import { drawingTitle, groupName, projectName, scaleRegionName, zoneCategoryName } from './names'
+import { type DimensionGroup, isCounted, isPending, type MeasureLine, type Project } from './model'
+import { drawingTitle, groupName, lineStateText, projectName, scaleRegionName, zoneCategoryName } from './names'
 import { buildTree, folderPathText, type TreeNode } from './tree'
 import { factorOf } from './multiplier'
 import { roundQty } from './units'
@@ -93,7 +96,7 @@ function groupsInTree(p: Project): { folder?: string; group?: DimensionGroup; de
 export function reportSheets(p: Project, opts: ReportOptions = REPORT_DEFAULTS, now = new Date()): XSheet[] {
   const kind = opts.kind === 'workbook' && !p.workbook?.length ? 'groups' : opts.kind
   const title = (): XValue[][] => [[{ v: projectName(p), s: XS.title }], [{ v: t('xlsx.generated', { date: now.toLocaleString(intlLocale()) }), s: XS.muted }], []]
-  const sheets: XSheet[] = [kind === 'workbook' ? workbookSheet(p, opts, title()) : kind === 'groups' ? groupsSheet(p, opts, title()) : linesSheet(p, opts)]
+  const sheets: XSheet[] = [kind === 'workbook' ? workbookSheet(p, opts, title()) : kind === 'groups' ? groupsSheet(p, opts, title()) : linesSheet(p, opts, title())]
   if (opts.drawings && p.drawings.length) sheets.push(drawingsSheet(p))
   if (opts.variables && p.variables?.length) sheets.push(variablesSheet(p))
   return sheets
@@ -178,6 +181,7 @@ function groupsSheet(p: Project, o: ReportOptions, out: XValue[][]): XSheet {
           t('xlsx.col.measuredUnit'),
           t('xlsx.col.manual'),
           t('xlsx.col.pending'),
+          t('xlsx.col.excluded'),
           t('col.height'),
           t('col.width'),
           ...DERIVED_KINDS.map(k => `${t(`derived.${k}`)}, ${t(`unit.${DERIVED_UNIT[k]}`)}`),
@@ -196,7 +200,7 @@ function groupsSheet(p: Project, o: ReportOptions, out: XValue[][]): XSheet {
     }
     const g = it.group!
     const lines = p.lines.filter(l => l.groupId === g.id)
-    const ok = lines.filter(l => !l.review)
+    const ok = lines.filter(isCounted)
     const r = calc.groupResult(g)
     const qty: XValue = r.value !== undefined ? { v: r6(r.value), s: XS.exact } : r.error ? { v: formulaErrorText(r.error.error, r.error.detail), s: XS.muted } : null
     const row: XValue[] = [indent + groupName(g), qty]
@@ -211,13 +215,15 @@ function groupsSheet(p: Project, o: ReportOptions, out: XValue[][]): XSheet {
     if (o.details) {
       const sum = (ls: MeasureLine[]) => r6(ls.reduce((a, l) => a + l.value * q(l), 0))
       const manual = ok.filter(l => l.method === 'manual')
-      const pend = lines.filter(l => l.review)
+      const pend = lines.filter(isPending)
+      const excl = lines.filter(l => l.excluded)
       row.push(
         { v: lines.length, s: XS.int },
         g.formula ? { v: sum(ok), s: XS.exact } : null,
         g.formula ? t(`unit.${g.kind}`) : '',
         manual.length ? { v: sum(manual), s: XS.exact } : null,
         pend.length ? { v: sum(pend), s: XS.exact } : null,
+        excl.length ? { v: sum(excl), s: XS.exact } : null,
         g.height ?? null,
         g.width ?? null,
         ...DERIVED_KINDS.map(k => {
@@ -235,7 +241,7 @@ function groupsSheet(p: Project, o: ReportOptions, out: XValue[][]): XSheet {
 }
 
 // ---------------------------------------------------------------- measurements
-function linesSheet(p: Project, o: ReportOptions): XSheet {
+function linesSheet(p: Project, o: ReportOptions, out: XValue[][]): XSheet {
   const q = factorOf(p)
   const rounds = p.rounding !== 'none'
   const cats = p.zoneCategories
@@ -255,7 +261,9 @@ function linesSheet(p: Project, o: ReportOptions): XSheet {
     t('wb.col.qty'),
     ...(rounds ? [t(p.rounding === 'cent' ? 'col.upCent' : 'col.up')] : []),
     t('col.unit'),
+    t('xlsx.col.revision'),
     t('col.status'),
+    t('col.checkStatus'),
     t('col.note'),
     ...(o.how
       ? [
@@ -263,7 +271,6 @@ function linesSheet(p: Project, o: ReportOptions): XSheet {
           t('col.input'),
           t('col.measured'),
           t('col.factor'),
-          t('xlsx.col.revision'),
           t('xlsx.col.scaleRegion'),
           t('col.height'),
           t('col.width'),
@@ -273,6 +280,8 @@ function linesSheet(p: Project, o: ReportOptions): XSheet {
     ...(o.who ? [t('xlsx.col.created'), t('col.author'), t('col.updated'), t('xlsx.col.updatedBy')] : []),
     t('col.lineId')
   ]
+  // approval statuses nobody uses: the column stays empty and is left out
+  const withStatus = usesStatuses(p)
   const rows: XValue[][] = []
   for (const it of groupsInTree(p)) {
     const g = it.group
@@ -283,7 +292,7 @@ function linesSheet(p: Project, o: ReportOptions): XSheet {
       const qty = l.value * f
       const row: XValue[] = [groupName(g), d ? drawingTitle(d) : '', l.layoutName, ...cats.map(c => zoneOf(c.id, l.zones[c.id])), { v: r6(qty), s: XS.exact }]
       if (rounds) row.push({ v: roundQty(qty, p.rounding) ?? null, s: p.rounding === 'cent' ? XS.num2 : XS.int })
-      row.push(t(`unit.${g.kind}`), l.review ? t(`review.${l.review}`) : '', l.note ?? '')
+      row.push(t(`unit.${g.kind}`), revLabel(l), lineStateText(l), withStatus ? statusName(statusOf(p, l)) : '', l.note ?? '')
       if (o.how) {
         const dv = derivedOf(p, l, g)
         const region = l.scaleRegionId ? p.scaleRegions?.find(r => r.id === l.scaleRegionId) : undefined
@@ -292,7 +301,6 @@ function linesSheet(p: Project, o: ReportOptions): XSheet {
           l.manual ? manualText(l.manual.input) : '',
           { v: r6(l.value), s: XS.exact },
           f !== 1 ? { v: f, s: XS.exact } : null,
-          revLabel(l),
           region ? scaleRegionName(region) : '',
           lineHeight(g, l) ?? null,
           lineWidth(g, l) ?? null,
@@ -307,7 +315,8 @@ function linesSheet(p: Project, o: ReportOptions): XSheet {
   const qtyAt = 3 + cats.length
   const widths = head.map((_, i) => (i === 0 ? 30 : i === head.length - 1 ? 38 : 14))
   const tb = table(head, rows, widths, [0, 1, 2, qtyAt, qtyAt + (rounds ? 2 : 1), head.length - 1])
-  return { name: t('xlsx.sheet.lines'), rows: tb.rows, cols: tb.cols, freeze: { rows: 1, cols: 1 }, filterRow: 1 }
+  out.push(...tb.rows)
+  return { name: t('xlsx.sheet.lines'), rows: out, cols: tb.cols, freeze: { rows: 4, cols: 1 }, filterRow: 4 }
 }
 
 // ---------------------------------------------------------------- drawings and revisions

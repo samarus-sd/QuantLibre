@@ -106,6 +106,8 @@ const ICONS: Record<string, Shape[]> = {
   palette: [C(13.5, 6.5, 1.2, { fill: '#fff' }), C(17.5, 10.5, 1.2, { fill: '#fff' }), C(8.5, 7.5, 1.2, { fill: '#fff' }), C(6.5, 12.5, 1.2, { fill: '#fff' }), P('M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2c3.1 0 5.6-2.5 5.6-5.6C22 6 17.5 2 12 2Z')],
   rotate: [P('M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8'), P('M21 3v5h-5')],
   multiplier: [R(8, 8, 13, 13, 2, FILL), P('M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2'), P('m12 12 5 5'), P('m17 12-5 5')],
+  // Σ struck through: not counted in the totals
+  excluded: [P('M17 7V5H7l5 7-5 7h10v-2'), P('m4 4 16 16')],
   hash: [P('M4 9h16'), P('M4 15h16'), P('M10 3 8 21'), P('m16 3-2 18')],
   settings: [P('M20 7h-9'), P('M14 17H5'), C(17, 17, 3, FILL), C(7, 7, 3, FILL)],
   // object snap modes (shapes of the snap markers on the drawing)

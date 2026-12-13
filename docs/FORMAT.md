@@ -10,8 +10,8 @@ QuantLibre keeps everything in the browser, but what it writes to files is an op
 
 ## Which file to read
 
-- **To use the quantities** (cost systems, reports, BI), read `quantities.json`. Everything is computed already: group totals with only accepted measurements and with multipliers, derived quantities (perimeter, wall area, volume…), group formula results, the workbook with quantities, rates and amounts, and every measurement with its quantity. Units are codes: `m`, `m2`, `m3`, `pcs`, or the unit typed for a group formula. The file is written for reading; QuantLibre never reads it back.
-- **To work with the measurements themselves** (geometry, revisions, zones, history), read the project. Its numbers are raw: a measurement's `value` is exact and does not include multipliers, and a measurement with a `review` status is not counted until it is accepted. The rules are in the schema descriptions; `quantities.json` is the reference for what they give.
+- **To use the quantities** (cost systems, reports, BI), read `quantities.json`. Everything is computed already: group totals with only the measurements that count (accepted, not left out by the user) and with multipliers, derived quantities (perimeter, wall area, volume…), group formula results, the workbook with quantities, rates and amounts, and every measurement with its quantity. Units are codes: `m`, `m2`, `m3`, `pcs`, or the unit typed for a group formula. The file is written for reading; QuantLibre never reads it back.
+- **To work with the measurements themselves** (geometry, revisions, zones, history), read the project. Its numbers are raw: a measurement's `value` is exact and does not include multipliers, a measurement with a `review` status is not counted until it is accepted, and one with `excluded` is not counted until it is included again. The rules are in the schema descriptions; `quantities.json` is the reference for what they give.
 
 ## Project (`quantlibre-project`)
 
@@ -23,6 +23,8 @@ A JSON object with `"format": "quantlibre-project"` and `"schema"`, the version 
 - Groups and drawings live in folder trees (`groupFolders`, `drawingFolders`); zones are categories of zones, and a measurement has at most one zone per category.
 - The workbook is a flat list of rows with `parentId`; a row links groups (`groupIds`) with an optional zone filter, and its quantity and rate are numbers or formulas. Variables and group formulas use the same formula language (see the [User Guide](USER-GUIDE.md#formulas)).
 - `boqs` lists the Excel bills of quantities linked to the project: the file by SHA-256, the sheet and columns, and which rows take the quantity of which workbook row or group.
+- Revisions and releases: a measurement awaiting review after a revision has `review` (`pending`, `check`, `invalid`) and `reviewReason` (`deleted`, `modified`, `area`, `sheet`, `xref` — an external reference it shows changed, `notCompared` — its PDF page was not compared). A revision may keep `before`, the group totals its drawing gave just before it was added; a release keeps `totals` of the whole project. Both are lists of `{ groupId, name, kind, value, pending }`, `value` counting the measurements that count and `pending` those not accepted yet (measurements left out by the user are in neither).
+- Approval statuses: `statuses` lists the project's statuses in order (`id`, `name`, `color`, `builtin` for the three default ones, `locks` when a status freezes its measurements); a measurement's `status` names one of them, and a measurement without it has the first status.
 
 Files coming from outside are untrusted for QuantLibre: it validates a project field by field (types, lengths, counts, references) before using it, and refuses a file from a newer version.
 
@@ -42,4 +44,4 @@ Every file is named by its SHA-256 and checked against it when the package is op
 
 ## Quantities (`quantlibre-quantities`)
 
-The top level holds `generatedAt`, `generator` (the application and its version), a summary of the `project` (id, name, schema, change counter, currency), then `groups`, `workbook` (rows in tree order with their `level`), `workbookTotal`, `lines`, `drawings`, `zoneCategories` and `variables`. A formula that gives no value carries `error` (`syntax`, `name`, `group`, `cycle`, `divZero`, `range`, `args`, `tooLong`, `empty`) instead of a value.
+The top level holds `generatedAt`, `generator` (the application and its version), a summary of the `project` (id, name, schema, change counter, currency), then `groups`, `workbook` (rows in tree order with their `level`), `workbookTotal`, `lines`, `drawings`, `zoneCategories` and `variables`. A formula that gives no value carries `error` (`syntax`, `name`, `group`, `cycle`, `divZero`, `range`, `args`, `tooLong`, `empty`) instead of a value. Each measurement carries its approval `status` (`id` and the `name` shown).

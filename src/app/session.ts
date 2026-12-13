@@ -89,6 +89,10 @@ export interface SessionState {
   viewingRevisionId?: string
   /** Measurements table: all, or only those needing review. */
   lineFilter?: 'all' | 'review'
+  /** Measurements table: only the measurements of these check statuses (absent or empty — all). */
+  statusFilter?: string[]
+  /** Overlay of the previous revision on the drawing, in colour (the drawing id it was made for). */
+  overlayRevision?: string
   /** Measurements table and zone totals: only the measurements of these drawings / sheets. */
   sheetFilter?: SheetFilter
   /** Ortho (F8): the next point is straight across or along from the last one. */

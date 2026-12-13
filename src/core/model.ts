@@ -17,8 +17,12 @@
  *     of a measurement (`DimensionGroup.height` / `width`, `MeasureLine.height` / `width`); the volume group kind.
  * 8 — the workbook (`Project.workbook`, `Project.currency`), project variables (`Project.variables`), a group's own
  *     quantity by a formula (`DimensionGroup.formula`), cost plans from Excel filled from the project (`Project.boqs`).
+ * 9 — check statuses of measurements (`Project.statuses`, `MeasureLine.status`); the totals of a drawing before
+ *     each of its revisions (`Revision.before`); a measurement flagged by a new revision of an external reference
+ *     (`reviewReason: 'xref'`), a page of a PDF that was not compared (`'notCompared'`); how a revision was compared (`Revision.summary.method`);
+ *     a measurement left out of the totals by the user (`MeasureLine.excluded`).
  */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 export interface Pt {
   x: number
@@ -99,8 +103,26 @@ export interface Revision {
   insUnits?: number
   addedAt: string
   note?: string
-  /** Comparison with the previous revision. */
-  summary?: { added: number; modified: number; deleted: number; handleMatch: number; check: number; invalid: number }
+  /**
+   * Comparison with the previous revision. `method` — `geometry` when the objects were matched by their content
+   * and place (a redrawn sheet, a PDF), not by their handles.
+   */
+  summary?: { added: number; modified: number; deleted: number; handleMatch: number; check: number; invalid: number; method?: 'geometry' }
+  /**
+   * The group totals of this drawing's measurements just before this revision was added — what the previous
+   * revision gave (for the report "revision A → B"). Absent on the first revision.
+   */
+  before?: GroupTotal[]
+}
+
+/** The total of a group at some moment (a release, the state before a revision): accepted and not yet accepted. */
+export interface GroupTotal {
+  groupId: string
+  /** The group's name and kind then (the group may be renamed or deleted since). */
+  name: string
+  kind: GroupKind
+  value: number
+  pending: number
 }
 
 /**
@@ -127,7 +149,8 @@ export interface LineOrigin {
   reviewReason?: LineReviewReason
 }
 
-export type LineReviewReason = 'deleted' | 'modified' | 'area' | 'sheet'
+export type LineReviewReason = (typeof LINE_REVIEW_REASONS)[number]
+export const LINE_REVIEW_REASONS = ['deleted', 'modified', 'area', 'sheet', 'xref', 'notCompared'] as const
 
 /** A release of the project: a label with a snapshot of the group totals at that moment. */
 export interface Release {
@@ -135,8 +158,23 @@ export interface Release {
   label: string
   note?: string
   createdAt: string
-  totals: { groupId: string; name: string; kind: GroupKind; value: number; pending: number }[]
+  totals: GroupTotal[]
 }
+
+/**
+ * A step of checking measurements, e.g. Draft → Checked → Approved (the project keeps its own list; the first one
+ * is the status of a new measurement). A status that `locks` freezes its measurements: they are not changed or
+ * deleted until their status is changed back.
+ */
+export interface LineStatus {
+  id: string
+  name: string
+  /** Standard status made with the project: its name is shown in the UI language until renamed. */
+  builtin?: 'draft' | 'checked' | 'approved'
+  color: string
+  locks?: boolean
+}
+export const MAX_LINE_STATUSES = 20
 
 /** A folder of a tree (drawings or measurement groups); folders nest. */
 export interface Folder {
@@ -309,6 +347,13 @@ export interface MeasureLine {
   height?: number
   /** Its own width (m), over the group's: lengths × width. */
   width?: number
+  /**
+   * Left out of the totals by the user: kept, shown and exported (marked), but its quantity is not added up
+   * anywhere until it is included again. Absent — it counts (when accepted after revisions).
+   */
+  excluded?: boolean
+  /** Check status (`Project.statuses`); absent — the first one (a new measurement's). */
+  status?: string
   /** Who measured it: the name set in this browser's settings when it was made (there is no sign-in). */
   author?: string
   /** When it was last changed, and by whom (absent — never changed since it was made). */
@@ -455,6 +500,8 @@ export interface Project {
   views?: SavedView[]
   /** Releases of the project, oldest first. */
   releases?: Release[]
+  /** Check statuses of measurements, in order; the first is the status of a new measurement. */
+  statuses?: LineStatus[]
   /** How the "rounded" column rounds quantities (`core/units.ts`); absent — up to a whole number. */
   rounding?: 'integer' | 'cent' | 'none'
   /** The workbook: headings and items, in order (a sub-line names its parent). */
@@ -490,6 +537,16 @@ export const GROUP_KIND_LIST: GroupKind[] = ['area', 'length', 'count', 'volume'
 /** Kinds measured on the drawing as a closed outline (an area; a volume is an area times a height). */
 export function isAreaKind(k: GroupKind | undefined): k is 'area' | 'volume' {
   return k === 'area' || k === 'volume'
+}
+
+/** Does a measurement count in the totals: accepted after revisions and not excluded by the user. */
+export function isCounted(l: Pick<MeasureLine, 'review' | 'excluded'>): boolean {
+  return !l.review && !l.excluded
+}
+
+/** Is a measurement held back until accepted after a revision (and would count then: not excluded)? */
+export function isPending(l: Pick<MeasureLine, 'review' | 'excluded'>): boolean {
+  return !!l.review && !l.excluded
 }
 
 /** The largest height or width accepted, metres. */

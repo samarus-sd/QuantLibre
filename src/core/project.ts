@@ -19,7 +19,12 @@ import {
   type FolderTree,
   GROUP_COLORS,
   type GroupKind,
+  type GroupTotal,
   isAreaKind,
+  isCounted,
+  isPending,
+  type LineStatus,
+  MAX_LINE_STATUSES,
   type LineOrigin,
   type MeasureLine,
   type Release,
@@ -43,6 +48,7 @@ import { t } from '../i18n'
 import { drawingTitle, groupName, scaleRegionName } from './names'
 import { lineMetresPerUnit, linesNotToScale, type RegionChoice, regionFor, regionMetresPerUnit, regionsOf, rescaleLines, sheetMetresPerUnit } from './scaleRegions'
 import { renumberPath } from './revisions'
+import { defaultStatuses, isLocked, statusesOf, statusName, statusOf } from './lineStatus'
 import { evalManual, normalizeManual } from './manualInput'
 import { factorOf, isMultiplier, normMultiplier, quantityOf } from './multiplier'
 import type { Rounding } from './units'
@@ -72,14 +78,19 @@ export function emptyProject(name?: string): Project {
       { id: newId(), name: t('zone.room'), builtin: 'room', zones: [] }
     ],
     currentZones: {},
+    statuses: defaultStatuses(),
     history: []
   }
 }
 
 type Listener = (p: Project) => void
 
+/** A change the store refuses; its message says why (the app shows it instead of an error). */
+export class RefusedError extends Error {}
 /** A change refused because the project is open for editing in another tab (this one only shows it). */
-export class ReadOnlyError extends Error {}
+export class ReadOnlyError extends RefusedError {}
+/** A change refused because it would change or delete measurements whose status locks them. */
+export class LockedError extends RefusedError {}
 
 /** Longest author name kept with a measurement. */
 export const AUTHOR_MAX = 100
@@ -172,6 +183,7 @@ export class ProjectStore {
   apply(label: string, mutate: (draft: Project) => void, record = true): void {
     if (record && this.readOnly) throw new ReadOnlyError(t('err.readOnly'))
     const next = this.stampLines(this._p, produce(this._p, (d: Project) => void mutate(d)))
+    refuseLocked(this._p, next)
     if (this.batching) {
       this._p = next
       return
@@ -243,7 +255,7 @@ export class ProjectStore {
     const touched: number[] = []
     next.lines.forEach((l, i) => {
       const old = before.get(l.id)
-      if (old ? old !== l && editedByUser(old, l) : !!who && !l.author) touched.push(i)
+      if (old ? old !== l && editedByUser(old, l, { before: prev, after: next }) : !!who && !l.author) touched.push(i)
     })
     if (!touched.length) return next
     const now = nowIso()
@@ -364,7 +376,7 @@ export class ProjectStore {
     const q = quantityOf(this._p)
     let s = 0
     for (const l of this._p.lines) {
-      if (l.groupId !== groupId || l.review) continue
+      if (l.groupId !== groupId || !isCounted(l)) continue
       if (!matchesZones(l, zoneFilter)) continue
       s += q(l)
     }
@@ -377,7 +389,7 @@ export class ProjectStore {
     let n = 0
     let value = 0
     for (const l of this._p.lines) {
-      if (l.groupId !== groupId || !l.review || !matchesZones(l, zoneFilter)) continue
+      if (l.groupId !== groupId || !isPending(l) || !matchesZones(l, zoneFilter)) continue
       n++
       value += q(l)
     }
@@ -390,7 +402,7 @@ export class ProjectStore {
     let n = 0
     let value = 0
     for (const l of this._p.lines) {
-      if (l.groupId !== groupId || l.method !== 'manual' || l.review || !matchesZones(l, zoneFilter)) continue
+      if (l.groupId !== groupId || l.method !== 'manual' || !isCounted(l) || !matchesZones(l, zoneFilter)) continue
       n++
       value += q(l)
     }
@@ -538,13 +550,31 @@ export class ProjectStore {
       reviews?: { lineId: string; status: 'ok' | 'check' | 'invalid'; reason?: MeasureLine['reviewReason'] }[]
       /** Objects that got new handles in the new revision: previous path key → new one. */
       renumbered?: Record<string, string>
+      /**
+       * A new revision of an external reference: measurements of the drawings that show it, touched by its
+       * changes. They are flagged (`reviewReason: 'xref'`); the others stay as they are.
+       */
+      xrefReviews?: { lineId: string; status: 'ok' | 'check' | 'invalid' }[]
     }
   ): Revision | undefined {
     const d = this.drawing(drawingId)
     if (!d) return undefined
-    const rev: Revision = { id: newId(), label: opts.label.trim().slice(0, 40) || '?', fileId: file.fileId, name: file.name, size: file.size, addedAt: nowIso(), note: opts.note?.trim().slice(0, 500) || undefined, summary: opts.summary }
+    const before = this.drawingTotals(drawingId)
+    const rev: Revision = {
+      id: newId(),
+      label: opts.label.trim().slice(0, 40) || '?',
+      fileId: file.fileId,
+      name: file.name,
+      size: file.size,
+      addedAt: nowIso(),
+      note: opts.note?.trim().slice(0, 500) || undefined,
+      summary: opts.summary,
+      before
+    }
     const first = this.revisionsOf(d)
     const reviews = new Map((opts.reviews ?? []).map(r => [r.lineId, r]))
+    const xrefReviews = new Map((opts.xrefReviews ?? []).map(r => [r.lineId, r.status]))
+    const firstStatus = statusesOf(this._p)[0].id
     this.apply(t('hist.newRevision', { name: drawingTitle(d), label: rev.label }), p => {
       const x = p.drawings.find(y => y.id === drawingId)
       if (!x) return
@@ -556,7 +586,15 @@ export class ProjectStore {
       delete x.lastModified
       const map = opts.sheetMap ?? {}
       for (const l of p.lines) {
-        if (l.drawingId !== drawingId) continue
+        if (l.drawingId !== drawingId) {
+          const xr = xrefReviews.get(l.id)
+          // the reference changed under it: to be checked again, and its check status starts over
+          if (!xr || xr === 'ok' || l.review === 'invalid') continue
+          l.review = xr
+          l.reviewReason = 'xref'
+          if (l.status !== undefined && l.status !== firstStatus) delete l.status
+          continue
+        }
         const r = reviews.get(l.id)
         const origin: LineOrigin = {
           revisionId: l.revisionId ?? first[first.length - 1].id,
@@ -582,6 +620,8 @@ export class ProjectStore {
         l.review = r && r.status !== 'ok' ? r.status : 'pending'
         if (r?.reason && r.status !== 'ok') l.reviewReason = r.reason
         else delete l.reviewReason
+        // a measurement the changes touched is checked again from the start: its approval was for the old drawing
+        if (l.review !== 'pending' && l.status !== undefined) delete l.status
         origin.review = l.review
         if (l.reviewReason) origin.reviewReason = l.reviewReason
         l.origin = origin
@@ -666,12 +706,107 @@ export class ProjectStore {
       label: label.trim().slice(0, 60) || '?',
       note: note?.trim().slice(0, 500) || undefined,
       createdAt: nowIso(),
-      totals: this._p.groups.map(g => ({ groupId: g.id, name: groupName(g), kind: g.kind, value: this.total(g.id), pending: this.pending(g.id).value }))
+      totals: this.groupTotals()
     }
     this.apply(t('hist.release', { label: rec.label }), p => {
       ;(p.releases ??= []).push(rec)
     })
     return rec
+  }
+
+  /** The total of every group now, of all measurements or of those `pick` keeps (accepted and not yet accepted). */
+  groupTotals(pick?: (l: MeasureLine) => boolean): GroupTotal[] {
+    const q = quantityOf(this._p)
+    const sums = new Map<string, { value: number; pending: number; n: number }>()
+    for (const l of this._p.lines) {
+      if (pick && !pick(l)) continue
+      const e = sums.get(l.groupId) ?? { value: 0, pending: 0, n: 0 }
+      if (isPending(l)) e.pending += q(l)
+      else if (isCounted(l)) e.value += q(l)
+      e.n++
+      sums.set(l.groupId, e)
+    }
+    // all groups for the whole project; only the groups measured, for a part of it
+    return this._p.groups
+      .filter(g => !pick || sums.has(g.id))
+      .map(g => ({ groupId: g.id, name: groupName(g), kind: g.kind, value: sums.get(g.id)?.value ?? 0, pending: sums.get(g.id)?.pending ?? 0 }))
+  }
+
+  /** The group totals of one drawing's measurements now. */
+  drawingTotals(drawingId: string): GroupTotal[] {
+    return this.groupTotals(l => l.drawingId === drawingId)
+  }
+
+  // ------------------------------------------------------------------ check statuses
+  /** Give measurements a check status; returns how many changed. One undo step. */
+  setLineStatus(ids: readonly string[], statusId: string): number {
+    const list = statusesOf(this._p)
+    const st = list.find(s => s.id === statusId)
+    if (!st) return 0
+    const value = st.id === list[0].id ? undefined : st.id
+    const set = new Set(ids)
+    const n = this._p.lines.filter(l => set.has(l.id) && l.status !== value).length
+    if (!n) return 0
+    this.apply(t('hist.lineStatus', { n, status: statusName(st) }), p => {
+      if (!p.statuses?.length) p.statuses = defaultStatuses()
+      for (const l of p.lines)
+        if (set.has(l.id)) {
+          if (value === undefined) delete l.status
+          else l.status = value
+        }
+    })
+    return n
+  }
+
+  /**
+   * Leave measurements out of the totals, or count them again: they stay, are shown and exported, only their
+   * quantity is not added up. Returns how many changed. One undo step; refused on measurements a status locks.
+   */
+  setExcluded(ids: readonly string[], excluded: boolean): number {
+    const set = new Set(ids)
+    const n = this._p.lines.filter(l => set.has(l.id) && !!l.excluded !== excluded).length
+    if (!n) return 0
+    this.apply(t(excluded ? 'hist.exclude' : 'hist.include', { n }), p => {
+      for (const l of p.lines) {
+        if (!set.has(l.id) || !!l.excluded === excluded) continue
+        if (excluded) l.excluded = true
+        else delete l.excluded
+      }
+    })
+    return n
+  }
+
+  /**
+   * Replace the list of check statuses (names, colours, locks, order). Measurements of a status that is no longer
+   * in the list get the first one. The first status cannot lock (every new measurement has it). One undo step.
+   */
+  setStatuses(next: readonly LineStatus[]): boolean {
+    const seen = new Set<string>()
+    const list: LineStatus[] = []
+    for (const s of next.slice(0, MAX_LINE_STATUSES)) {
+      const name = s.name.trim().slice(0, 60)
+      if (!name || seen.has(s.id) || !/^#[0-9a-fA-F]{6}$/.test(s.color)) continue
+      seen.add(s.id)
+      const rec: LineStatus = { id: s.id, name, color: s.color }
+      if (s.builtin) rec.builtin = s.builtin
+      if (s.locks && list.length) rec.locks = true
+      list.push(rec)
+    }
+    if (!list.length) return false
+    const firstId = list[0].id
+    // measurements without a stored status have the first one: when another status becomes first, they keep theirs
+    const oldFirst = statusesOf(this._p)[0].id
+    const keepOld = oldFirst !== firstId && seen.has(oldFirst) ? oldFirst : undefined
+    const before = this._p
+    // a dropped status gives its measurements the first one (a deliberate change of the list, so allowed for locked ones)
+    this.apply(t('hist.statuses'), p => {
+      p.statuses = list
+      for (const l of p.lines) {
+        if (l.status === undefined && keepOld) l.status = keepOld
+        if (l.status !== undefined && (l.status === firstId || !seen.has(l.status))) delete l.status
+      }
+    })
+    return this._p !== before
   }
 
   removeRelease(id: string): void {
@@ -1026,7 +1161,8 @@ export class ProjectStore {
           ...(l.note ? { note: l.note } : {}),
           ...(l.multiplier !== undefined ? { multiplier: l.multiplier } : {}),
           ...(l.height !== undefined ? { height: l.height } : {}),
-          ...(l.width !== undefined ? { width: l.width } : {})
+          ...(l.width !== undefined ? { width: l.width } : {}),
+          ...(l.excluded ? { excluded: true } : {})
         })
         out.ids.push(line.id)
       }
@@ -1057,6 +1193,8 @@ export class ProjectStore {
           delete n.origin
           delete n.review
           delete n.reviewReason
+          // a copy is new work: nobody checked or approved it (an approved copy would be frozen at once)
+          delete n.status
           delete n.author
           delete n.updatedAt
           delete n.updatedBy
@@ -1147,7 +1285,7 @@ export class ProjectStore {
     if (lines.some(l => l.drawingId !== first.drawingId || l.layoutId !== first.layoutId)) return { refused: 'sheet' }
     if (lines.some(l => l.review)) return { refused: 'review' }
     const zonesKey = (l: MeasureLine) => JSON.stringify(Object.entries(l.zones ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-    const same = (l: MeasureLine) => (l.multiplier ?? 1) === (first.multiplier ?? 1) && l.height === first.height && zonesKey(l) === zonesKey(first)
+    const same = (l: MeasureLine) => (l.multiplier ?? 1) === (first.multiplier ?? 1) && l.height === first.height && !!l.excluded === !!first.excluded && zonesKey(l) === zonesKey(first)
     if (!lines.every(same)) return { refused: 'props' }
     if (lines.some(l => l.scaleRegionId !== first.scaleRegionId)) return { refused: 'regions' }
     let pieces: Shape[]
@@ -2285,13 +2423,65 @@ export function formulaErrorText(error: FormulaError, detail?: string): string {
 }
 
 /**
+ * A change may not delete or edit (`editedByUser`) a measurement whose status locks it, unless the same change gives
+ * it another status. Throws `LockedError` saying how many are concerned.
+ */
+function refuseLocked(prev: Project, next: Project): void {
+  // a sheet's scale or a drawing's multiplier changes the quantity without touching the measurement's own fields
+  if (prev.lines === next.lines && prev.drawings === next.drawings) return
+  const after = new Map(next.lines.map(l => [l.id, l]))
+  const qtyBefore = quantityOf(prev)
+  const qtyAfter = quantityOf(next)
+  let n = 0
+  for (const old of prev.lines) {
+    if (!isLocked(prev, old)) continue
+    const l = after.get(old.id)
+    if (!l) n++
+    else if (l.status !== old.status) continue // its status is being changed: no longer frozen
+    else if ((l !== old && changesQuantity(old, l)) || !sameQuantity(qtyBefore(old), qtyAfter(l))) n++
+  }
+  if (n) throw new LockedError(t('err.locked', { n }))
+}
+
+/** Equal quantities, up to the noise of computing the same value again. */
+function sameQuantity(a: number, b: number): boolean {
+  return a === b || Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))
+}
+
+/**
+ * What a locked status freezes: everything that makes the quantity or where it counts — points, group, method,
+ * input, multiplier, cut-outs, height, width, zones. A note may still be written, and a measurement still be
+ * accepted after a revision.
+ */
+function changesQuantity(old: MeasureLine, l: MeasureLine): boolean {
+  return (
+    old.points !== l.points ||
+    old.groupId !== l.groupId ||
+    old.method !== l.method ||
+    old.manual !== l.manual ||
+    old.multiplier !== l.multiplier ||
+    old.cutouts !== l.cutouts ||
+    old.height !== l.height ||
+    old.width !== l.width ||
+    old.zones !== l.zones ||
+    !!old.excluded !== !!l.excluded
+  )
+}
+
+/**
  * The user changed this measurement itself: its points (drawn, dragged, restored), group, input, multiplier,
  * note or zones, or accepted it after a revision. A value recalculated by a scale, the status and sheet a
  * new revision gives, renumbered object handles and the scale region found again are not edits.
  * Untouched parts keep their objects (Immer), so they are compared by identity.
+ *
+ * The status counts by what it means, not how it is stored (`lists` — the projects before and after): a new order
+ * of the statuses that stores the old first one on the measurements without one changes nothing, and a status
+ * dropped from the list gives its measurements the first one — an edit of the list, not of each measurement.
  */
-export function editedByUser(old: MeasureLine, l: MeasureLine): boolean {
+export function editedByUser(old: MeasureLine, l: MeasureLine, lists?: { before: Pick<Project, 'statuses'>; after: Pick<Project, 'statuses'> }): boolean {
   return (
+    // a revision that flags a measurement puts its status back: that is not an edit by the user
+    (statusEdited(old, l, lists) && !(l.review && l.review !== old.review)) ||
     old.points !== l.points ||
     old.groupId !== l.groupId ||
     old.method !== l.method ||
@@ -2302,8 +2492,16 @@ export function editedByUser(old: MeasureLine, l: MeasureLine): boolean {
     old.width !== l.width ||
     old.note !== l.note ||
     old.zones !== l.zones ||
+    !!old.excluded !== !!l.excluded ||
     (!!old.review && !l.review)
   )
+}
+
+function statusEdited(old: MeasureLine, l: MeasureLine, lists?: { before: Pick<Project, 'statuses'>; after: Pick<Project, 'statuses'> }): boolean {
+  if (old.status === l.status) return false
+  if (!lists) return true
+  const was = statusOf(lists.before, old).id
+  return was !== statusOf(lists.after, l).id && statusesOf(lists.after).some(s => s.id === was)
 }
 
 /** Colour, marker, height and width of a template group (a missing colour — the next default one). */
