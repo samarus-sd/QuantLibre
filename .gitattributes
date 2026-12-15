@@ -1,0 +1,4 @@
+# shell scripts run in Linux containers: always LF
+*.sh text eol=lf
+# built WebAssembly modules
+*.wasm binary

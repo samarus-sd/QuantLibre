@@ -51,3 +51,44 @@ describe('snap points', () => {
     expect(chooseSnap(snapPointsOf(line(0, 0, 10, 0), all, c3), c3, 1)).toBeNull()
   })
 })
+
+describe('snap points of sampled outlines (hatch rings)', () => {
+  const all = new Set(['end', 'mid'] as const)
+
+  it('only corners are ends; each edge between corners has one middle, arcs included', () => {
+    // a quarter disc of radius 10: two straight edges and an arc sampled in 16 steps
+    const ring = [{ x: 0, y: 0 }, { x: 10, y: 0 }]
+    for (let k = 1; k <= 16; k++) ring.push({ x: 10 * Math.cos((Math.PI * k) / 32), y: 10 * Math.sin((Math.PI * k) / 32) })
+    const pts = snapPointsOf({ kind: 'curve', vertices: ring, closed: true, sampled: true }, all, { x: 0, y: 0 })
+    const ends = pts.filter(p => p.kind === 'end').map(p => p.p)
+    expect(ends.map(p => [Math.round(p.x * 1e9) / 1e9, Math.round(p.y * 1e9) / 1e9])).toEqual([[0, 0], [10, 0], [0, 10]])
+    const mids = pts.filter(p => p.kind === 'mid').map(p => p.p)
+    expect(mids).toHaveLength(3)
+    expect(mids[0]).toEqual({ x: 5, y: 0 })
+    // the middle of the arc's sampled length
+    expect(mids[1].x).toBeCloseTo(10 * Math.SQRT1_2, 6)
+    expect(mids[1].y).toBeCloseTo(10 * Math.SQRT1_2, 6)
+    expect(mids[2].x).toBeCloseTo(0, 9)
+    expect(mids[2].y).toBeCloseTo(5, 9)
+  })
+
+  it('a sampled circle has no corners', () => {
+    const ring = Array.from({ length: 32 }, (_, k) => ({ x: Math.cos((Math.PI * k) / 16), y: Math.sin((Math.PI * k) / 16) }))
+    expect(snapPointsOf({ kind: 'curve', vertices: ring, closed: true, sampled: true }, all, { x: 0, y: 0 })).toEqual([])
+  })
+})
+
+describe('snap points of smooth curves', () => {
+  it('samples of an ellipse or a spline: ends and middle of the curve, not of every sample', () => {
+    const arc = Array.from({ length: 17 }, (_, i) => ({ x: Math.cos((i * Math.PI) / 16) * 10, y: Math.sin((i * Math.PI) / 16) * 5 }))
+    const pts = snapPointsOf({ kind: 'curve', vertices: arc, closed: false, smooth: true }, all, { x: 0, y: 6 })
+    expect(pts.filter(p => p.kind === 'end')).toHaveLength(2)
+    const mid = pts.find(p => p.kind === 'mid')!.p
+    expect(mid.x).toBeCloseTo(0, 6)
+    expect(mid.y).toBeCloseTo(5, 6)
+    expect(pts.find(p => p.kind === 'nearest')).toBeDefined()
+    // a closed one has no ends
+    const ring = arc.concat(arc.slice(1, -1).map(p => ({ x: p.x, y: -p.y })).reverse())
+    expect(snapPointsOf({ kind: 'curve', vertices: ring, closed: true, smooth: true }, all, { x: 0, y: 6 }).filter(p => p.kind !== 'nearest')).toEqual([])
+  })
+})

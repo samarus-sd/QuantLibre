@@ -33,14 +33,17 @@ export function sheetScaleTrust(p: ScaleData, drawingId: string, layoutId: strin
   return s?.source === 'manual' ? 'manual' : 'unchecked'
 }
 
-/** A viewport region is as good as the model sheet it follows, unless it was checked itself. */
+/**
+ * A viewport region is as good as the model sheet it follows, unless it was checked itself; one whose scale the
+ * file states (a viewport of a PDF page) is unchecked until it is.
+ */
 export function regionScaleTrust(p: ScaleData, r: ScaleRegion): ScaleTrust {
   if (r.notToScale) return 'notToScale'
   const m = regionMetresPerUnit(p, r)
   if (m === undefined) return 'unchecked'
   if (holds(r.checked, m)) return 'checked'
   if (r.source === 'calibration') return 'calibrated'
-  if (r.source === 'viewport' && r.modelLayoutId) return sheetScaleTrust(p, r.drawingId, r.modelLayoutId)
+  if (r.source === 'viewport') return r.modelLayoutId ? sheetScaleTrust(p, r.drawingId, r.modelLayoutId) : 'unchecked'
   return 'manual'
 }
 

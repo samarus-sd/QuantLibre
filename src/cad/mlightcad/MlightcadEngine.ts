@@ -27,8 +27,10 @@ import {
   AcDbCircle,
   AcDbDimension,
   AcDbDynBlockReference,
+  AcDbEllipse,
   acdbIsAnonymousUserBlockName,
   AcDbRotatedDimension,
+  AcDbSpline,
   type AcDbDatabase,
   type AcDbEntity,
   AcDbHatch,
@@ -73,6 +75,7 @@ import type {
   PickOptions,
   PointResult,
   SheetViewport,
+  CadLayerNode,
   SnapMode,
   SnapResult,
   SolidStats,
@@ -81,7 +84,9 @@ import type {
 } from '../engine'
 import { CadError } from '../engine'
 import { pdfPlacement } from './pdfLayout'
-import { addPicture, EMPTY_DXF, importPdfPage, type PdfAssets, readPdfPages } from './paged'
+import { addPicture, EMPTY_DXF } from './paged'
+import type { PdfPageImport } from './pdfImport'
+import { pdfViewportIds, type PdfViewportScale } from '../../core/pdfPage'
 import { drawingKind, pdfPageName, PICTURE_SHEET_NAME } from '../../core/fileKinds'
 import { dropPrefetched, prefetchParse, registerDwgParser, setParsedListener, type ParsedXref } from './parsers'
 import { cacheInfo, clearParsed } from './parseCache'
@@ -100,8 +105,6 @@ export interface MlightcadOptions {
   workersUrl: string
   /** Fonts / templates repository. Fonts are only downloaded; drawings are never uploaded. */
   assetsBaseUrl: string
-  /** Where PDF.js (worker, CMaps, standard fonts) is served for PDF import: a folder URL ending in `/`. */
-  pdfAssetsUrl?: string
   /** Build the drawing geometry in web workers instead of the main thread. */
   drawInWorkers?: boolean
   /** Convert entities in portions: the page stays responsive, the view can move while the rest is drawn. */
@@ -109,6 +112,8 @@ export interface MlightcadOptions {
 }
 
 const MAX_NESTING = 16
+/** Ring points of a hatch beyond which its edges are not snapped to (a fill traced from a picture). */
+const MAX_SNAP_RING_POINTS = 4000
 /** Objects examined for snap points around the cursor. */
 const MAX_SNAP_OBJECTS = 30
 
@@ -215,8 +220,8 @@ export class MlightcadEngine implements CadEngine {
     licenses: [
       { component: '@mlightcad/cad-simple-viewer, three-renderer, data-model', license: 'MIT' },
       { component: '@mlightcad/libredwg-web, libredwg-converter (DWG parser, LibreDWG)', license: 'GPL-3.0' },
-      { component: '@mlightcad/cad-pdf-plugin (PDF import)', license: 'MIT' },
-      { component: 'PDF.js (pdfjs-dist)', license: 'Apache-2.0' },
+      { component: '@mlightcad/cad-pdf-plugin (PDF import: entity builder)', license: 'MIT' },
+      { component: 'PDFium (PDF reading; with FreeType, HarfBuzz, ICU, libjpeg-turbo, OpenJPEG, Little CMS, libpng, zlib and others: licenses/pdfium.txt)', license: 'BSD-3-Clause; the libraries BSD-style, MIT, FreeType, ICU, IJG, zlib, Apache-2.0' },
       { component: 'three.js', license: 'MIT' }
     ],
     formats: ['dwg', 'dxf', 'pdf', 'png', 'jpg']
@@ -408,11 +413,8 @@ export class MlightcadEngine implements CadEngine {
 
   // ------------------------------------------------------------------ PDF files and pictures
   private paged?: Paged
-
-  private pdfAssets(): PdfAssets {
-    if (!this.opts.pdfAssetsUrl) throw new Error('PDF import is not configured')
-    return { baseUrl: this.opts.pdfAssetsUrl }
-  }
+  /** What the PDF page shown brought besides its entities: layers, layer tree, viewport scales. */
+  private pdfPage?: PdfPageImport
 
   private async openPagedNow(kind: 'pdf' | 'image', fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, layoutId?: string): Promise<OpenedDrawing> {
     await this.closeAll()
@@ -420,7 +422,7 @@ export class MlightcadEngine implements CadEngine {
     let labels: (string | undefined)[] = [undefined]
     let pagesLeftOut = 0
     if (kind === 'pdf') {
-      const info = await readPdfPages(data, this.pdfAssets())
+      const info = await (await pdfImporter()).readPdfPages(data)
       if (!info.count) throw new CadError('pdfNoPages')
       pagesLeftOut = info.total - info.count
       labels = Array.from({ length: info.count }, (_, i) => {
@@ -459,7 +461,7 @@ export class MlightcadEngine implements CadEngine {
       const ok = await this.mgr.openDocument('page.dxf', blank.buffer as ArrayBuffer, { mode: AcEdOpenMode.Review })
       if (!ok) throw new Error(`mlightcad: cannot open ${paged.name}`)
       onProgress?.({ stage: 'convert' })
-      if (paged.kind === 'pdf') await importPdfPage(this.mgr.context, paged.data, page, this.pdfAssets())
+      if (paged.kind === 'pdf') this.pdfPage = await (await pdfImporter()).importPdfPage(this.mgr.context, paged.data, page)
       else await addPicture(this.db, paged.name, paged.data)
       const svc = new AcApLayerService(this.db)
       for (const name of paged.hiddenLayers) if (this.db.tables.layerTable.getAt(name)) svc.setLayerOn(name, false)
@@ -469,6 +471,9 @@ export class MlightcadEngine implements CadEngine {
     if (this.paged !== paged) return
     onProgress?.({ stage: 'render', percent: 100 })
     this._isOpen = true
+    // a PDF page is read in a worker and put in while the empty document is still being laid out: the view
+    // misses those objects until it is drawn again
+    if (paged.kind === 'pdf') void this.regenWhenIdle().then(() => this.redrawFor(3000))
     // layoutSwitched of the new document was suppressed by `closing`
     this.turnView()
     void this.trackOpenFit()
@@ -506,6 +511,7 @@ export class MlightcadEngine implements CadEngine {
       this.closing = false
     }
     this._isOpen = false
+    this.pdfPage = undefined
   }
 
   private async openNow(fileName: string, data: ArrayBuffer, onProgress?: (p: OpenProgress) => void, xrefs?: XrefFileSource, layoutId?: string): Promise<OpenedDrawing> {
@@ -618,15 +624,54 @@ export class MlightcadEngine implements CadEngine {
   }
 
   /**
-   * Redraw the whole drawing (new fonts) once the view is idle, and one task later. On its first idle after an
-   * open the engine re-converts a sheet that came out empty; on a scene cleared by a redraw that runs before the
-   * layers exist again, and the entities are lost.
+   * Ask the view for frames for a while: it draws only when told to, and objects regenerated outside an open
+   * reach the scene after it reports itself idle (their geometry is built asynchronously).
    */
-  private async regenWhenIdle(): Promise<void> {
+  private redrawFor(ms: number): void {
     const db = this.db
-    if (!(await this.untilDrawn())) return
-    await new Promise(r => setTimeout(r, 0))
-    if (this._isOpen && this.db === db) this.mgr.regen()
+    const end = Date.now() + ms
+    const tick = () => {
+      if (!this._isOpen || this.db !== db) return
+      this.view.isDirty = true
+      if (Date.now() < end) setTimeout(tick, 200)
+    }
+    tick()
+  }
+
+  /**
+   * Redraws of the drawing shown: the one waiting for its turn (callers meanwhile share it) and the end of the
+   * one running. Another drawing's redraws are not waited for: they end with it.
+   */
+  private regens?: { db: AcDbDatabase; queued?: Promise<void>; done: Promise<void> }
+
+  /**
+   * Redraw the whole drawing (new fonts) once the view is idle, and one task later: a redraw before the engine's
+   * own re-conversion after an open loses the entities. Redraws run one after another, each until the database
+   * has handed all its objects to the view (the view looks idle between its chunks); one asked for while another
+   * waits to start is that one. Never rejects: a failed redraw is logged.
+   */
+  private regenWhenIdle(): Promise<void> {
+    if (!this._isOpen) return Promise.resolve()
+    const db = this.db
+    if (this.regens?.db !== db) this.regens = { db, done: Promise.resolve() }
+    const q = this.regens
+    if (q.queued) return q.queued
+    const run = q.done.then(async () => {
+      q.queued = undefined
+      if (!(await this.untilDrawn())) return
+      await new Promise(r => setTimeout(r, 0))
+      if (!this._isOpen || this.db !== db) return
+      // as AcApDocManager.regen, but waiting for the database's regen to finish
+      this.view.clearForRegen()
+      try {
+        await db.regen()
+      } catch (e) {
+        console.warn('redraw failed', e)
+      }
+    })
+    q.queued = run
+    q.done = run
+    return run
   }
 
   /**
@@ -861,8 +906,7 @@ export class MlightcadEngine implements CadEngine {
    * shown: millimetres, lower left corner at the origin) and described as one sheet; every page is listed.
    */
   private async pdfDigest(data: ArrayBuffer, sheets: readonly string[], onProgress?: (share: number) => void): Promise<DrawingDigest> {
-    const a = this.pdfAssets()
-    const info = await readPdfPages(data, a)
+    const info = await (await pdfImporter()).readPdfPages(data)
     const out: DrawingDigest = { objects: [], viewports: [], sheets: {}, modelSheet: '', xrefs: [], comparedSheets: [] }
     const pages: { n: number; name: string; id: string }[] = []
     for (let i = 0; i < info.count; i++) {
@@ -878,8 +922,9 @@ export class MlightcadEngine implements CadEngine {
         const blank = new TextEncoder().encode(EMPTY_DXF)
         const db = await readSecondaryDatabase('page.dxf', blank.buffer as ArrayBuffer)
         // the importer only needs the database and its layers here (no view: nothing is shown)
-        const context = { doc: { database: db, layerService: new AcApLayerService(db) }, view: undefined } as unknown as Parameters<typeof importPdfPage>[0]
-        await importPdfPage(context, data, p.n, a)
+        const pdf = await pdfImporter()
+        const context = { doc: { database: db, layerService: new AcApLayerService(db) }, view: undefined } as unknown as Parameters<typeof pdf.importPdfPage>[0]
+        await pdf.importPdfPage(context, data, p.n, { images: false })
         const d = await drawingDigest(db, e => this.geometryOf(e))
         for (const o of d.objects) out.objects.push({ ...o, h: `${p.id}:${o.h}`, space: p.name })
         out.comparedSheets!.push(p.id)
@@ -1103,9 +1148,17 @@ export class MlightcadEngine implements CadEngine {
       const xf = c.chain.length ? c.chain[c.chain.length - 1].xf : undefined
       // geometry in the coordinates of the active layout (mapped through the viewport if needed)
       const whole = this.geometryOf(c.leaf, xf ? q => apply(xf, q) : undefined, c.map)
-      if (!whole || (whole.kind !== 'curve' && whole.kind !== 'circle' && whole.kind !== 'arc')) continue
+      if (!whole) continue
+      // a hatch or fill (a PDF's fills are hatches): the edges of its own rings, not of its box; its arcs are
+      // sampled, so only the corners of a ring are ends
+      const lines: CadGeometry[] =
+        whole.kind === 'region'
+          ? whole.parts && whole.loops.reduce((n, l) => n + l.length, 0) <= MAX_SNAP_RING_POINTS
+            ? whole.loops.filter(l => l.length > 2).map(l => ({ kind: 'curve', vertices: l.map(q => ({ x: q.x, y: q.y })), closed: true, sampled: true }))
+            : []
+          : [whole]
       // only what is shown of it inside clipped block references (XCLIP)
-      for (const g of clipGeometry(whole, regionsOf(c.chain, c.map))) {
+      for (const g of lines.flatMap(w => (w.kind === 'curve' || w.kind === 'circle' || w.kind === 'arc' ? clipGeometry(w, regionsOf(c.chain, c.map)) : []))) {
         if (g.kind !== 'curve' && g.kind !== 'circle' && g.kind !== 'arc') continue
         geoms.push(g)
         points.push(...snapPointsOf(g, kinds, p))
@@ -1144,7 +1197,7 @@ export class MlightcadEngine implements CadEngine {
   private turns = new Map<string, number>()
 
   canRotateView(): boolean {
-    return this._isOpen && this.viewports().length === 0
+    return this._isOpen && this.paperViewports().length === 0
   }
 
   viewRotation(): number {
@@ -1214,8 +1267,18 @@ export class MlightcadEngine implements CadEngine {
     this.mgr.sendStringToExecute('switchbg')
   }
 
+  layerTree(): CadLayerNode[] {
+    return this.pdfPage?.tree ?? []
+  }
+
   viewports(): SheetViewport[] {
     if (!this.isOpen) return []
+    if (this.pdfPage) return pdfSheetViewports(this.pdfPage.viewports)
+    return this.paperViewports()
+  }
+
+  /** Viewports of the paper sheet shown (they have cameras of their own). */
+  private paperViewports(): SheetViewport[] {
     const btr = this.db.tables.blockTable.getIdAt(this.spaceId())
     if (!btr || btr.isModelSapce) return []
     const out: SheetViewport[] = []
@@ -1880,6 +1943,10 @@ export class MlightcadEngine implements CadEngine {
       }
       return { kind: 'curve', vertices: pts, closed: false }
     }
+    if (e instanceof AcDbEllipse || e instanceof AcDbSpline) {
+      const pts = smoothCurvePoints(e)
+      if (pts) return { kind: 'curve', vertices: pts.points.map(T), closed: pts.closed, smooth: true }
+    }
     if (e instanceof AcDbHatch) {
       const scale = xf || map ? areaScale(T) : 1
       const own = hatchLoops(e)
@@ -2261,6 +2328,21 @@ export class MlightcadEngine implements CadEngine {
 
 // ---------------------------------------------------------------- helpers
 
+/** The PDF importer, loaded on the first PDF (it costs nothing until then). */
+function pdfImporter(): Promise<typeof import('./pdfImport')> {
+  return import('./pdfImport')
+}
+
+/** Viewports of a PDF page with their stated scales, as sheet viewports (ids by their frames). */
+function pdfSheetViewports(list: readonly PdfViewportScale[]): SheetViewport[] {
+  const ids = pdfViewportIds(list)
+  return list.map((v, i) => {
+    const xs = v.polygon.map(p => p.x)
+    const ys = v.polygon.map(p => p.y)
+    return { id: ids[i], frame: { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) }, scale: 0.001 / v.metresPerUnit, metresPerUnit: v.metresPerUnit }
+  })
+}
+
 /**
  * Clip boundary of a block reference (XCLIP: an enabled spatial filter) in the coordinates of its block, or
  * undefined. Cached: the viewer does not edit drawings.
@@ -2436,6 +2518,25 @@ function boxFrom(e: AcDbEntity, T: (p: Pt) => Pt): Box | null {
 const MAX_HATCH_POINTS = 20_000
 /** Points per arc or ellipse edge of a hatch boundary. */
 const HATCH_ARC_POINTS = 32
+
+/** Points along an ellipse or a spline (its own coordinates), closed ones without the repeated first point. */
+function smoothCurvePoints(e: AcDbEllipse | AcDbSpline): { points: Pt[]; closed: boolean } | undefined {
+  try {
+    const a = e.startParam
+    const b = e.endParam
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b === a) return undefined
+    const closed = e.closed
+    const n = e instanceof AcDbEllipse ? Math.max(16, Math.ceil((Math.abs(b - a) / (2 * Math.PI)) * 128)) : 128
+    const points: Pt[] = []
+    for (let i = 0; i <= (closed ? n - 1 : n); i++) {
+      const p = e.getPointAtParam(a + ((b - a) * i) / n)
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) points.push({ x: p.x, y: p.y })
+    }
+    return points.length > 1 ? { points, closed } : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Boundary loops of a hatch in layout coordinates, the largest first (the outline a measurement takes);

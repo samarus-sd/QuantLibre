@@ -1891,8 +1891,8 @@ export class ProjectStore {
   syncViewportRegions(
     drawingId: string,
     layoutId: string,
-    modelLayoutId: string,
-    viewports: readonly { id: string; frame: Box; scale: number }[],
+    modelLayoutId: string | undefined,
+    viewports: readonly { id: string; frame: Box; scale: number; metresPerUnit?: number }[],
     opts: { create: boolean; record: boolean }
   ): { added: number; updated: number; changed: number; removed: number; orphans: ScaleRegion[]; recorded: boolean } {
     const none = { added: 0, updated: 0, changed: 0, removed: 0, orphans: [] as ScaleRegion[], recorded: false }
@@ -1905,7 +1905,13 @@ export class ProjectStore {
       { x: b.minX, y: b.maxY }
     ]
     const same = (a: readonly Pt[], b: readonly Pt[]) => a.length === b.length && a.every((q, i) => q.x === b[i].x && q.y === b[i].y)
-    const valid = viewports.filter(v => v.scale > 0 && Number.isFinite(v.scale) && v.frame.maxX > v.frame.minX && v.frame.maxY > v.frame.minY)
+    // a viewport of a PDF page states its own scale (metres per sheet unit) and shows no model sheet
+    const stated = (v: { metresPerUnit?: number }) => v.metresPerUnit !== undefined
+    const valid = viewports.filter(
+      v => (stated(v) ? v.metresPerUnit! > 0 && Number.isFinite(v.metresPerUnit) : v.scale > 0 && Number.isFinite(v.scale) && !!modelLayoutId) && v.frame.maxX > v.frame.minX && v.frame.maxY > v.frame.minY
+    )
+    const differs = (r: ScaleRegion, v: (typeof valid)[number]) =>
+      stated(v) ? r.metresPerUnit !== v.metresPerUnit || r.modelLayoutId !== undefined : v.scale !== r.viewportScale || r.modelLayoutId !== modelLayoutId
     const existing = this.scaleRegionsOf(drawingId, layoutId)
     const toAdd = opts.create ? valid.filter(v => !existing.some(r => r.viewportId === v.id)) : []
     const toUpdate = new Set(
@@ -1913,7 +1919,7 @@ export class ProjectStore {
         .filter(r => {
           if (r.source !== 'viewport') return false
           const v = valid.find(x => x.id === r.viewportId)
-          return !!v && (v.scale !== r.viewportScale || r.modelLayoutId !== modelLayoutId || !same(r.polygon, rect(v.frame)))
+          return !!v && (differs(r, v) || !same(r.polygon, rect(v.frame)))
         })
         .map(r => r.id)
     )
@@ -1933,8 +1939,7 @@ export class ProjectStore {
       polygon: rect(v.frame),
       source: 'viewport',
       viewportId: v.id,
-      viewportScale: v.scale,
-      modelLayoutId,
+      ...(stated(v) ? { metresPerUnit: v.metresPerUnit } : { viewportScale: v.scale, modelLayoutId }),
       createdAt: now
     }))
     const mutate = (p: Project) => {
@@ -1945,8 +1950,15 @@ export class ProjectStore {
         if (!toUpdate.has(r.id)) continue
         const v = valid.find(x => x.id === r.viewportId)!
         r.polygon = rect(v.frame)
-        r.viewportScale = v.scale
-        r.modelLayoutId = modelLayoutId
+        if (stated(v)) {
+          r.metresPerUnit = v.metresPerUnit
+          delete r.viewportScale
+          delete r.modelLayoutId
+        } else {
+          r.viewportScale = v.scale
+          r.modelLayoutId = modelLayoutId
+          delete r.metresPerUnit
+        }
       }
       const x = p.drawings.find(y => y.id === drawingId)
       if (x && markDone) x.viewportSheets = [...(x.viewportSheets ?? []), layoutId]

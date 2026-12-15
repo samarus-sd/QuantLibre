@@ -242,13 +242,15 @@ export class Overlay {
     lines.sort((a, b) => rank(a) - rank(b))
     if (wa) this.clipTo(wa, toS)
     // count markers clutter the drawing: all of them only while counting, otherwise those of the selected
-    // measurements, the one under the cursor, a count with a label over its marker and one a revision touched
-    // (its ring marks where it is); an older revision is shown without objects, so by its markers
+    // measurements, of the highlighted groups (where no counted object stands for a point: a count by points,
+    // an object not found), the one under the cursor, a count with a label over its marker and one a revision
+    // touched (its ring marks where it is); an older revision is shown without objects, so by its markers
     const counting = s.tool === 'count-same' || (s.tool === 'measure' && this.store.group(s.activeGroupId ?? '')?.kind === 'count')
     const markersOf = (l: MeasureLine, g: DimensionGroup) =>
       counting ||
       !!s.viewingRevisionId ||
       selected.has(l.id) ||
+      !!lit?.has(g.id) ||
       l.id === hoverId ||
       (this.labels.on && isLit(g.id)) ||
       l.review === 'check' ||

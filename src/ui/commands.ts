@@ -24,6 +24,8 @@ export interface Command {
   disabledTip?: () => MessageKey | undefined
   /** The command changes the project: unavailable while the project is only shown here (`Commands.readOnly`). */
   edits?: boolean
+  /** Available with no project open (`Commands.noProject`): opening or starting one, the app's own settings. */
+  withoutProject?: boolean
 }
 
 export type ButtonSize = 'big' | 'small' | 'icon'
@@ -32,6 +34,8 @@ export class Commands {
   private map = new Map<string, Command>()
   /** The project is only shown in this tab (edited in another one): commands that change it are off. */
   readOnly: () => boolean = () => false
+  /** No project is open (the start screen): only the commands marked `withoutProject` are on. */
+  noProject: () => boolean = () => false
 
   add(...cs: Command[]): void {
     for (const c of cs) this.map.set(c.id, c)
@@ -43,7 +47,7 @@ export class Commands {
 
   isEnabled(id: string): boolean {
     const c = this.map.get(id)
-    return !!c && !(c.edits && this.readOnly()) && (!c.enabled || c.enabled())
+    return !!c && !(this.noProject() && !c.withoutProject) && !(c.edits && this.readOnly()) && (!c.enabled || c.enabled())
   }
 
   /** Run a command (shortcut, button, menu). Ignored when disabled. */
@@ -127,7 +131,7 @@ export class Commands {
     b.setAttribute('aria-label', t(c.label))
     b.dataset.tipTitle = t(c.label)
     b.dataset.tipKeys = c.keys ?? ''
-    const why = !on ? (c.edits && this.readOnly() ? 'why.readOnly' : c.disabledTip?.()) : undefined
+    const why = !on ? (this.noProject() && !c.withoutProject ? 'why.noProject' : c.edits && this.readOnly() ? 'why.readOnly' : c.disabledTip?.()) : undefined
     b.dataset.tipText = why ? t(why) : c.tip ? t(c.tip) : ''
     b.dataset.tipWarn = why ? '1' : ''
   }

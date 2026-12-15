@@ -39,7 +39,7 @@ import { ProjectLock } from '../storage/projectLock'
 import { buildTree, folderPathText, type TreeNode, wouldCycle } from '../core/tree'
 import { compareDigests, diffByGeometry, type DrawingDigest, insertsOfXref, LOW_HANDLE_MATCH, nextRevisionLabel, reviewByXref, reviewLines, sheetMap, sheetTolerance, xrefBaseName, xrefChangesIn, type XrefInsert } from '../core/revisions'
 import { fmt, fmtInput, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
-import { CadError, type CadEngine, type CadFont, type ComparisonDisplay, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
+import { CadError, type CadEngine, type CadFont, type CadLayer, type CadLayerNode, type ComparisonDisplay, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
 import { Overlay } from '../app/overlay'
 import { type MeasureMode, type RevisionView, Session, type SessionState } from '../app/session'
 import { calibrateTool, checkScaleTool, countSameTool, layerPickTool, manualTool, measureTool, refreshHover, type RegionScaleChoice, scaleRegionTool, type Sheet, targetRegionNext, type ToolContext, ToolManager, zoomWindowTool } from '../app/tools'
@@ -222,6 +222,11 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   await local.open()
   const store = new ProjectStore(emptyProject())
   store.author = savedAuthor()
+  /**
+   * A project is open. Without one (the first start, or after "Close") the store holds an empty project that is
+   * neither saved nor named: the start screen, where a project is opened or started (adding drawings starts one).
+   */
+  let projectOpen = true
   const session = new Session()
   /** What went wrong (import, export, calculation, drawings, storage), kept for the user to read later. */
   const errorLog = new ErrorLog()
@@ -994,6 +999,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     // project
     { id: 'prj.projects', label: 'cmd.projects', tip: 'cmd.projects.tip', icon: 'folder', run: () => void projectsDialog() },
     { id: 'prj.new', label: 'cmd.newProject', tip: 'cmd.newProject.tip', icon: 'newProject', run: () => void newProject() },
+    { id: 'prj.close', label: 'cmd.closeProject', tip: 'cmd.closeProject.tip', icon: 'close', run: () => void closeProject() },
     { id: 'prj.rename', edits: true, label: 'cmd.rename', tip: 'cmd.renameProject.tip', icon: 'rename', run: () => void renameProject() },
     { id: 'prj.import', label: 'cmd.import', tip: 'cmd.import.tip', icon: 'import', run: () => $<HTMLInputElement>('#projInput').click() },
     { id: 'prj.export', label: 'cmd.export', tip: 'cmd.export.tip', icon: 'export', keys: 'Ctrl+S', run: exportJson },
@@ -1020,6 +1026,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         cmds.item('prj.new'),
         cmds.item('prj.projects'),
         cmds.item('prj.rename'),
+        cmds.item('prj.close'),
         'sep',
         cmds.item('drw.add'),
         cmds.item('drw.missing'),
@@ -1041,6 +1048,12 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       ]
     }
   )
+  // what works on the start screen, with no project open: opening or starting one, the app's own settings
+  for (const id of ['prj.projects', 'prj.new', 'prj.import', 'prj.importPackage', 'drw.add', 'app.file', 'app.settings', 'app.shortcuts', 'app.about', 'app.clearCache', 'app.errorLog', 'view.left', 'view.bottom', 'view.details', 'view.reset', 'view.ribbon']) {
+    const c = cmds.get(id)
+    if (!c) throw new Error(`command ${id}`)
+    c.withoutProject = true
+  }
 
   // ------------------------------------------------------------------ workbook, checks, reports, printing
   const formulaDeps = { store, calc: () => calcFor(store.project as Project), status }
@@ -1353,6 +1366,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     }
   })
   cmds.readOnly = () => store.readOnly
+  cmds.noProject = () => !projectOpen
   const saver = autosaver(local, () => store.undoLog(), 400, {
     onError: e => {
       status(t('save.failed', { error: e.message }), 'error', undefined, 'storage')
@@ -1366,7 +1380,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   })
   // a project only shown here is never saved from here (the tab that edits it saves it)
   store.subscribe(p => {
-    if (store.readOnly) return
+    if (store.readOnly || !projectOpen) return
     saver.schedule(p)
     // the other tabs learn which state is the latest before it is saved (a tab taking over waits for it)
     lock.announceChanged(p.id, p.rev ?? 0)
@@ -1489,10 +1503,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     store.readOnly = state === 'view'
     store.load(last.project, state === 'edit' ? last.undo : undefined)
     setReadOnly(state === 'view', false)
-  } else if (!loadError) {
-    await lock.open(store.project.id)
-    await local.saveProject(store.project as Project)
-  }
+  } else projectOpen = false
 
   // ------------------------------------------------------------------ tree expand / collapse (per viewer)
   const treeKey = () => `quantlibre.tree.${store.project.id}`
@@ -2192,26 +2203,66 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const q = $<HTMLInputElement>('#layerSearch').value.trim().toLowerCase()
     const all = engine.layers()
     const shown = all.filter(l => !q || l.name.toLowerCase().includes(q))
-    replace(
-      list,
-      ...shown.map(l => {
-        const cb = h('input', { type: 'checkbox', checked: l.visible })
-        cb.addEventListener('change', () => {
-          engine.setLayerVisible(l.name, cb.checked)
-          renderLayers()
-        })
-        const only = h('button', {
+    // the file's own layer tree (a PDF), when nothing is searched: its branches first, the other layers after
+    const tree = q ? [] : (engine.layerTree?.() ?? [])
+    const byName = new Map(all.map(l => [l.name, l]))
+    /** "Only this layer": these layers shown, all others hidden. */
+    const onlyButton = (names: ReadonlySet<string>) =>
+      h(
+        'button',
+        {
           type: 'button',
           class: 'iconbtn xs only',
           'aria-label': t('layers.only'),
           dataset: { tip: t('layers.only') },
           onclick: (e: Event) => {
             e.preventDefault()
-            for (const x of engine.layers()) if (x.visible !== (x.name === l.name)) engine.setLayerVisible(x.name, x.name === l.name)
+            for (const x of engine.layers()) if (x.visible !== names.has(x.name)) engine.setLayerVisible(x.name, names.has(x.name))
             renderLayers()
           }
-        }, icon('layerIsolate', 'ico xs'))
-        return h('label', { class: 'layer' + (l.visible ? '' : ' off'), title: l.name }, cb, h('span', { class: 'swatch', style: { background: l.color ?? 'transparent' } }), h('span', { class: 'name' }, l.name), only)
+        },
+        icon('layerIsolate', 'ico xs')
+      )
+    const inTree = new Set<string>()
+    const treeRows: HTMLElement[] = []
+    const under = (n: CadLayerNode): CadLayer[] => [...(n.layer && byName.has(n.layer) ? [byName.get(n.layer)!] : []), ...n.children.flatMap(under)]
+    const walk = (nodes: readonly CadLayerNode[], depth: number) => {
+      for (const n of nodes) {
+        const layers = under(n)
+        if (!layers.length) continue
+        const own = n.layer ? byName.get(n.layer) : undefined
+        if (own) inTree.add(own.name)
+        const on = layers.some(l => l.visible)
+        const cb = h('input', { type: 'checkbox', checked: on })
+        cb.addEventListener('change', () => {
+          for (const l of layers) if (l.visible !== cb.checked) engine.setLayerVisible(l.name, cb.checked)
+          renderLayers()
+        })
+        const name = own?.name ?? n.label ?? ''
+        treeRows.push(
+          h(
+            'label',
+            { class: 'layer' + (on ? '' : ' off') + (own ? '' : ' branch'), title: name, style: { paddingLeft: `${8 + depth * 16}px` } },
+            cb,
+            h('span', { class: 'swatch', style: { background: own?.color ?? 'transparent' } }),
+            h('span', { class: 'name' }, name),
+            onlyButton(new Set(layers.map(l => l.name)))
+          )
+        )
+        walk(n.children, depth + 1)
+      }
+    }
+    walk(tree, 0)
+    replace(
+      list,
+      ...treeRows,
+      ...shown.filter(l => !inTree.has(l.name)).map(l => {
+        const cb = h('input', { type: 'checkbox', checked: l.visible })
+        cb.addEventListener('change', () => {
+          engine.setLayerVisible(l.name, cb.checked)
+          renderLayers()
+        })
+        return h('label', { class: 'layer' + (l.visible ? '' : ' off'), title: l.name }, cb, h('span', { class: 'swatch', style: { background: l.color ?? 'transparent' } }), h('span', { class: 'name' }, l.name), onlyButton(new Set([l.name])))
       })
     )
     $('#layerCount').textContent = t('layers.count', { shown: all.filter(l => l.visible).length, n: all.length })
@@ -2312,6 +2363,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       choice = await addDrawingsDialog(cands, options, store.folder('drawing', session.state.drawingFolderId)?.id)
     } else choice = { items: cands.filter(c => c.status === 'restore').map(c => ({ cand: c, title: '' })), folderId: undefined }
     if (!choice) return
+    if (!(await ensureProject())) return
     const dups = cands.filter(c => c.status === 'duplicate')
     let restored = 0
     const fresh: Omit<DrawingRef, 'id' | 'addedAt'>[] = []
@@ -3489,12 +3541,14 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const name = h('input', { value: editing ? groupName(editing) : defaultName(kind), maxlength: '200', autocomplete: 'off', 'aria-label': t('groups.name') })
     name.addEventListener('input', () => (named = true))
     const body = h('div', { class: 'gpop-body' })
-    const custom = h('input', { type: 'color', class: 'cswatch-custom', 'aria-label': t('cmd.colorCustom') })
-    custom.addEventListener('input', () => {
-      color = custom.value
-      render()
-    })
     const preset = () => GROUP_COLORS.includes(color.toLowerCase())
+    /** "Other colour…": the colour window (the bare system picker does not open in some embedded views). */
+    const pickCustom = async () => {
+      const c = await askColor(t('color.title', { name: name.value.trim() || defaultName(kind) }), color)
+      if (!c) return
+      color = c
+      render()
+    }
     const render = () => {
       const kinds = editing
         ? null
@@ -3520,7 +3574,6 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
               )
             )
           )
-      custom.value = color
       const swatches = h(
         'div',
         { class: 'cswatches', role: 'radiogroup', 'aria-label': t('groups.color') },
@@ -3531,7 +3584,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             role: 'radio',
             'aria-checked': String(color.toLowerCase() === c),
             'aria-label': colorName(c),
-            dataset: { tip: colorName(c) },
+            dataset: { tip: colorName(c), color: c },
             style: { background: c },
             onclick: () => {
               color = c
@@ -3539,7 +3592,20 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             }
           })
         ),
-        h('label', { class: 'cswatch custom' + (preset() ? '' : ' active'), style: preset() ? {} : { background: color }, dataset: { tip: t('cmd.colorCustom') } }, preset() ? icon('palette', 'ico xs') : null, custom)
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'cswatch custom' + (preset() ? '' : ' active'),
+            role: 'radio',
+            'aria-checked': String(!preset()),
+            'aria-label': t('cmd.colorCustom'),
+            dataset: { tip: preset() ? t('cmd.colorCustom') : `${t('cmd.colorCustom')} (${color.toUpperCase()})` },
+            style: preset() ? {} : { background: color },
+            onclick: () => void pickCustom()
+          },
+          icon('palette', 'ico xs')
+        )
       )
       const markerPart: Node[] = []
       if (kind === 'count') {
@@ -3555,7 +3621,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
                 role: 'radio',
                 'aria-checked': String(marker.shape === sh),
                 'aria-label': t(`marker.${sh}`),
-                dataset: { tip: t(`marker.${sh}`) },
+                dataset: { tip: t(`marker.${sh}`), shape: sh },
                 onclick: () => {
                   marker = { ...marker, shape: sh as MarkerShape }
                   render()
@@ -3783,8 +3849,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       return e ? [{ x: e.minX, y: e.minY }, { x: e.maxX, y: e.maxY }] : []
     }))
     if (!b || !s.drawingId || !s.layoutId) return
-    // a lone point (a count by points) is shown with about a metre around it, not zoomed in endlessly
-    const metre = 1 / store.metresPerUnit(s.drawingId, s.layoutId)
+    // a lone point (a count by points) is shown with about a metre around it, not zoomed in endlessly: a metre
+    // by the scale where the measurements are (a PDF page is in millimetres of paper, its views at 1:100…)
+    const metre = 1 / store.scaleFor(s.drawingId, s.layoutId, [{ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 }]).mpu
     const pad = Math.max(Math.max(b.maxX - b.minX, b.maxY - b.minY) * 0.15, metre)
     // right after opening, the sheet's first "fit all" is still pending: it must not undo this
     fitted.add(s.layoutId)
@@ -3851,6 +3918,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     store.readOnly = state === 'view'
     for (const key of goneRegions.keys()) setNotice(key, undefined)
     goneRegions.clear()
+    projectOpen = true
     store.load(p, state === 'edit' ? undo : undefined)
     setReadOnly(state === 'view', false)
     if (state === 'edit') await local.saveProject(p, store.undoLog())
@@ -3919,13 +3987,58 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const name = await askText(t('dlg.newProject'), t('dlg.projectName'), t('project.defaultName'))
     if (!name) return
     // keeping the suggested default name keeps it language-neutral
-    if (!(await switchProject(emptyProject(name === t('project.defaultName') ? undefined : name)))) return
-    // the templates marked for new projects
+    await startProject(name === t('project.defaultName') ? undefined : name)
+  }
+
+  /** Start a new project (with the templates marked for new projects). */
+  async function startProject(name?: string): Promise<boolean> {
+    if (!(await switchProject(emptyProject(name)))) return false
     const tpls = (await loadTemplates()).filter(x => x.forNewProjects)
     if (tpls.length) applyTemplate({ name: tpls.map(x => x.name).join(', '), groups: tpls.flatMap(x => x.groups), zoneCategories: tpls.flatMap(x => x.zoneCategories) }, true)
+    return true
+  }
+
+  /** A project to put something in: the open one, or a new one started from the start screen. */
+  async function ensureProject(): Promise<boolean> {
+    return projectOpen || startProject()
+  }
+
+  /**
+   * Close the project (it is saved and stays in Projects) and show the start screen, with no project. A second
+   * call while a drawing still opens waits for the same closing.
+   */
+  let closing: Promise<void> | undefined
+  function closeProject(): Promise<void> {
+    return (closing ??= closeNow().finally(() => (closing = undefined)))
+  }
+  async function closeNow() {
+    if (!projectOpen) return
+    await tools.stop()
+    await opens.settle()
+    if (!projectOpen) return
+    if (store.readOnly) saver.drop()
+    else await saver.flush()
+    lock.release()
+    for (const key of goneRegions.keys()) setNotice(key, undefined)
+    goneRegions.clear()
+    const name = projectName(store.project)
+    projectOpen = false
+    store.readOnly = false
+    store.load(emptyProject())
+    setReadOnly(false, false)
+    await local.setMeta('lastProjectId', null)
+    collapsed = loadCollapsed()
+    if (mainView === 'workbook') showMainView('drawing')
+    session.set({ drawingId: undefined, layoutId: undefined, activeGroupId: undefined, activeGroupFolderId: undefined, drawingFolderId: undefined, selectedLineIds: [], zoneFilter: {}, sheetFilter: undefined, statusFilter: undefined, overlayRevision: undefined, viewingRevisionId: undefined, revisionView: undefined, showChanges: false })
+    renderRevisionBanner()
+    missingBannerHidden = false
+    await checkMissing()
+    renderAll()
+    status(t('status.projectClosed', { name }))
   }
 
   async function renameProject() {
+    if (!projectOpen) return
     const n = await askText(t('dlg.rename'), t('dlg.projectName'), projectName(store.project))
     if (n) store.rename(n)
   }
@@ -4189,7 +4302,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   }
   /** The workbook takes the place of the drawing and the bottom panel; the engine keeps its canvas and size. */
   function showMainView(v: MainView) {
-    if (mainView === v) return
+    if (mainView === v || (v === 'workbook' && !projectOpen)) return
     mainView = v
     $('.shell').classList.toggle('wb-mode', v === 'workbook')
     $('#wbView').hidden = v !== 'workbook'
@@ -4916,14 +5029,17 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   }
 
   function renderTitle() {
-    $('#projTitle').textContent = projectName(store.project)
+    // no project open: no name (and nothing to rename)
+    $('#projTitle').textContent = projectOpen ? projectName(store.project) : ''
+    $('#projTitle').hidden = !projectOpen
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#modeSwitch button')) b.disabled = !projectOpen
     const d = store.drawing(session.state.drawingId)
     $('#docTitle').textContent = d ? drawingTitle(d) : ''
     $('#docTitle').title = d?.name ?? ''
     $('#docSep').hidden = !d
     $('#viewEmpty').hidden = !!d && engine.isOpen
     $('#viewTools').hidden = !open()
-    document.title = `${d ? `${drawingTitle(d)} — ` : ''}${projectName(store.project)} — QuantLibre`
+    document.title = projectOpen ? `${d ? `${drawingTitle(d)} — ` : ''}${projectName(store.project)} — QuantLibre` : 'QuantLibre'
   }
 
   function renderMeasureBar() {
@@ -5209,7 +5325,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           { label: t('tree.expandAll'), icon: 'chevronsDown', run: () => setAllCollapsed('drawing', false) },
           { label: t('tree.collapseAll'), icon: 'chevronsUp', run: () => setAllCollapsed('drawing', true) }
         ]),
-      empty: h('div', { class: 'empty' }, filter ? t('drawings.noMatch') : t('drawings.empty'))
+      empty: h('div', { class: 'empty' }, filter ? t('drawings.noMatch') : projectOpen ? t('drawings.empty') : t('drawings.noProject'))
     })
   }
 
@@ -5440,7 +5556,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           { label: t('tree.collapseAll'), icon: 'chevronsUp', run: () => setAllCollapsed('group', true) }
         ])
       },
-      empty: h('div', { class: 'empty' }, t('groups.empty'))
+      empty: h('div', { class: 'empty' }, projectOpen ? t('groups.empty') : t('groups.noProject'))
     })
   }
 
@@ -5841,13 +5957,26 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     openMenu(anchor, entries, { minWidth: 220 })
   }
 
+  /** The category shown on the Zones tab (its own tab); the first one when none was chosen or it is gone. */
+  let zoneTab: string | undefined
+
+  function newZoneCategory() {
+    void askText(t('dlg.category'), t('dlg.categoryName')).then(n => {
+      if (!n) return
+      const c = store.addZoneCategory(n)
+      if (c) zoneTab = c.id
+      renderZones()
+    })
+  }
+
   /**
-   * Zones tab: for every category, the totals of the measurements shown in the table by zone (the filters
-   * of the other categories apply). A click on a zone filters by it; the zone menu makes it current,
-   * renames or deletes it.
+   * Zones tab: a tab for each category, and the totals of the measurements in the table by its zones, as a table
+   * across the whole panel (like the measurements). A click on a zone filters by it; the zone menu makes it
+   * current, renames or deletes it.
    */
   function renderZones() {
     const box = $('#zones')
+    if (!projectOpen) return replace(box, h('p', { class: 'muted small zintro' }, t('zones.noProject')))
     const p = store.project
     const s = session.state
     const groupIds = visibleGroupIds()
@@ -5856,80 +5985,109 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const kind = kinds.size === 1 ? [...kinds][0] : undefined
     const lines = groupIds.flatMap(id => store.linesOf(id)).filter(inScope)
     const q = quantityOf(p)
-    const intro = !groups.length ? t('zones.intro.none') : kind ? t('zones.intro') : t('zones.intro.mixed')
-    const cards = p.zoneCategories.map(c => {
-      const others: ZoneFilter = { ...s.zoneFilter }
-      delete others[c.id]
-      const own = new Set(s.zoneFilter[c.id] ?? [])
-      const sums = new Map<string, { n: number; v: number }>()
-      for (const l of lines) {
-        if (!matchesZones(l, others)) continue
-        const k = l.zones[c.id] ?? NO_ZONE
-        const e = sums.get(k) ?? { n: 0, v: 0 }
-        e.n++
-        if (isCounted(l)) e.v += q(l)
-        sums.set(k, e)
-      }
-      const cur = p.currentZones[c.id]
-      const row = (id: string, label: string, z?: { id: string; name: string }) => {
-        const e = sums.get(id) ?? { n: 0, v: 0 }
+    const addCat = h('button', { class: 'ztab add', type: 'button', dataset: { tip: t('cmd.newCategory') }, disabled: store.readOnly, onclick: () => newZoneCategory() }, icon('plus', 'ico xs'), t('cmd.newCategory'))
+    const c = p.zoneCategories.find(x => x.id === zoneTab) ?? p.zoneCategories[0]
+    zoneTab = c?.id
+    const tabs = h(
+      'div',
+      { class: 'ztabs', role: 'tablist' },
+      ...p.zoneCategories.map(x => {
+        const filtered = !!s.zoneFilter[x.id]?.length
         return h(
-          'div',
+          'button',
           {
-            class: 'zrow' + (own.has(id) ? ' on' : '') + (z && cur === z.id ? ' current' : '') + (z ? '' : ' nozone'),
-            role: 'button',
-            tabindex: '0',
-            'aria-pressed': String(own.has(id)),
-            dataset: { tip: t('zones.row.tip') },
-            onclick: (ev: MouseEvent) => {
-              if ((ev.target as Element).closest('.iconbtn')) return
-              toggleZoneFilter(c, id)
+            type: 'button',
+            role: 'tab',
+            class: 'ztab' + (x === c ? ' active' : ''),
+            'aria-selected': String(x === c),
+            onclick: () => {
+              zoneTab = x.id
+              renderZones()
             },
-            onkeydown: (ev: KeyboardEvent) => {
-              if (ev.key === 'Enter' || ev.key === ' ') {
-                ev.preventDefault()
-                toggleZoneFilter(c, id)
-              }
-            },
-            oncontextmenu: z
-              ? (ev: MouseEvent) => {
-                  ev.preventDefault()
-                  zoneMenu({ x: ev.clientX, y: ev.clientY }, c, z)
-                }
-              : undefined
+            oncontextmenu: (ev: MouseEvent) => {
+              ev.preventDefault()
+              categoryMenu({ x: ev.clientX, y: ev.clientY }, x)
+            }
           },
-          h('span', { class: 'zdot', dataset: z && cur === z.id ? { tip: t('zones.current.tip') } : {} }),
-          h('span', { class: 'name' }, label),
-          h('span', { class: 'muted cnt', dataset: { tip: t('zones.lines.tip') } }, String(e.n)),
-          kind ? h('span', { class: 'sum' }, `${fmt(e.v, kind === 'count' ? 0 : 2)} ${t(`unit.${kind}`)}`) : null,
-          z ? h('button', { class: 'iconbtn xs', type: 'button', 'aria-label': t('zones.zoneMenu'), dataset: { tip: t('zones.zoneMenu') }, onclick: (ev: MouseEvent) => zoneMenu(ev.currentTarget as HTMLElement, c, z) }, icon('menu', 'ico xs')) : h('span', { class: 'iconbtn xs ghost' })
+          h('span', null, zoneCategoryName(x)),
+          h('span', { class: 'muted cnt' }, String(x.zones.length)),
+          x.required ? h('span', { class: 'xtag', dataset: { tip: t('zones.required.tip') } }, t('zones.required')) : null,
+          filtered ? icon('filter', 'ico xs') : null
         )
-      }
-      const rows = c.zones.map(z => row(z.id, z.name, z))
-      if (sums.get(NO_ZONE)?.n || own.has(NO_ZONE)) rows.push(row(NO_ZONE, t('zones.without')))
-      return h(
-        'div',
-        { class: 'zonecat' },
-        h(
-          'div',
-          { class: 'zc-head' },
-          icon('zones', 'ico sm'),
-          h('b', null, zoneCategoryName(c)),
-          c.required ? h('span', { class: 'xtag', dataset: { tip: t('zones.required.tip') } }, t('zones.required')) : null,
-          own.size ? h('button', { class: 'linklike small', type: 'button', onclick: () => setZoneFilter(c, new Set()) }, t('zones.showAll')) : null,
-          h('span', { class: 'grow' }),
-          h('button', { class: 'iconbtn xs', type: 'button', 'aria-label': t('zones.categoryMenu'), dataset: { tip: t('zones.categoryMenu') }, onclick: (e: MouseEvent) => categoryMenu(e.currentTarget as HTMLElement, c) }, icon('menu', 'ico xs'))
-        ),
-        rows.length ? h('div', { class: 'zlist' }, ...rows) : h('p', { class: 'muted small' }, t('zones.noZones')),
-        h('button', { class: 'btn small', type: 'button', onclick: () => void newZone(c) }, icon('plus', 'ico xs'), t('cmd.newZone'))
-      )
-    })
-    replace(
-      box,
-      h('p', { class: 'muted small zintro' }, intro),
-      ...cards,
-      h('div', { class: 'zonecat add' }, h('button', { class: 'btn small', onclick: async () => { const n = await askText(t('dlg.category'), t('dlg.categoryName')); if (n) store.addZoneCategory(n) } }, icon('plus', 'ico xs'), t('cmd.newCategory')))
+      }),
+      addCat
     )
+    if (!c) return replace(box, tabs, h('p', { class: 'muted small zintro' }, t('zones.noCategories')))
+    const intro = !groups.length ? t('zones.intro.none') : kind ? t('zones.intro') : t('zones.intro.mixed')
+    const others: ZoneFilter = { ...s.zoneFilter }
+    delete others[c.id]
+    const own = new Set(s.zoneFilter[c.id] ?? [])
+    const sums = new Map<string, { n: number; v: number }>()
+    for (const l of lines) {
+      if (!matchesZones(l, others)) continue
+      const k = l.zones[c.id] ?? NO_ZONE
+      const e = sums.get(k) ?? { n: 0, v: 0 }
+      e.n++
+      if (isCounted(l)) e.v += q(l)
+      sums.set(k, e)
+    }
+    const cur = p.currentZones[c.id]
+    const unit = kind ? t(`unit.${kind}`) : ''
+    const row = (id: string, label: string, z?: { id: string; name: string }) => {
+      const e = sums.get(id) ?? { n: 0, v: 0 }
+      return h(
+        'tr',
+        {
+          class: (own.has(id) ? 'sel' : '') + (z && cur === z.id ? ' current' : '') + (z ? '' : ' nozone'),
+          // a filter toggle (Enter / Space)
+          role: 'button',
+          tabindex: '0',
+          'aria-pressed': String(own.has(id)),
+          dataset: { tip: t('zones.row.tip') },
+          onclick: (ev: MouseEvent) => {
+            if ((ev.target as Element).closest('.iconbtn')) return
+            toggleZoneFilter(c, id)
+          },
+          onkeydown: (ev: KeyboardEvent) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault()
+              toggleZoneFilter(c, id)
+            }
+          },
+          oncontextmenu: z
+            ? (ev: MouseEvent) => {
+                ev.preventDefault()
+                zoneMenu({ x: ev.clientX, y: ev.clientY }, c, z)
+              }
+            : undefined
+        },
+        h('td', { class: 'zdotcell' }, h('span', { class: 'zdot', dataset: z && cur === z.id ? { tip: t('zones.current.tip') } : {} })),
+        h('td', { class: 'name' }, label),
+        h('td', { class: 'num' }, String(e.n)),
+        h('td', { class: 'num strong' }, kind ? fmt(e.v, kind === 'count' ? 0 : 2) : '—'),
+        h('td', { class: 'unit muted' }, unit),
+        h('td', { class: 'act' }, z ? h('button', { class: 'iconbtn xs', type: 'button', 'aria-label': t('zones.zoneMenu'), dataset: { tip: t('zones.zoneMenu') }, onclick: (ev: MouseEvent) => zoneMenu(ev.currentTarget as HTMLElement, c, z) }, icon('menu', 'ico xs')) : null)
+      )
+    }
+    const rows = c.zones.map(z => row(z.id, z.name, z))
+    if (sums.get(NO_ZONE)?.n || own.has(NO_ZONE)) rows.push(row(NO_ZONE, t('zones.without')))
+    const bar = h(
+      'div',
+      { class: 'zbar' },
+      h('span', { class: 'muted small grow' }, intro),
+      own.size ? h('button', { class: 'linklike small', type: 'button', onclick: () => setZoneFilter(c, new Set()) }, t('zones.showAll')) : null,
+      h('button', { class: 'btn small', type: 'button', disabled: store.readOnly, onclick: () => void newZone(c) }, icon('plus', 'ico xs'), t('cmd.newZone')),
+      h('button', { class: 'iconbtn xs', type: 'button', 'aria-label': t('zones.categoryMenu'), dataset: { tip: t('zones.categoryMenu') }, onclick: (e: MouseEvent) => categoryMenu(e.currentTarget as HTMLElement, c) }, icon('menu', 'ico xs'))
+    )
+    const table = rows.length
+      ? h(
+          'table',
+          { class: 'ztable' },
+          h('thead', null, h('tr', null, h('th', { class: 'zdotcell' }), h('th', null, t('zones.col.zone')), h('th', { class: 'num' }, t('zones.col.measurements')), h('th', { class: 'num' }, t('zones.col.quantity')), h('th'), h('th', { class: 'act' }))),
+          h('tbody', null, ...rows)
+        )
+      : h('p', { class: 'muted small zintro' }, t('zones.noZones'))
+    replace(box, tabs, bar, table)
   }
 
   function setZoneFilter(c: ZoneCategory, next: Set<string>) {
@@ -6043,7 +6201,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     )
   }
 
-  function categoryMenu(anchor: HTMLElement, c: ZoneCategory) {
+  function categoryMenu(anchor: HTMLElement | { x: number; y: number }, c: ZoneCategory) {
     openMenu(anchor, [
       { label: t('cmd.rename'), icon: 'rename', run: async () => { const n = await askText(t('dlg.category'), t('dlg.categoryName'), zoneCategoryName(c)); if (n) store.renameZoneCategory(c.id, n) } },
       { label: t('zones.required'), checked: !!c.required, run: () => store.setZoneCategoryRequired(c.id, !c.required) },
@@ -6448,9 +6606,14 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         h('h4', null, t('settings.browser')),
         h('label', { class: 'field wide' }, t('settings.author'), author),
         h('p', { class: 'muted small' }, t('settings.authorTip')),
-        h('h4', null, t('settings.project', { name: projectName(store.project) })),
-        h('label', { class: 'field wide' }, t('settings.rounding'), rounding),
-        h('p', { class: 'muted small' }, t('settings.roundingTip'))
+        // the project's own settings only with a project open (the start screen's placeholder is never saved)
+        ...(projectOpen
+          ? [
+              h('h4', null, t('settings.project', { name: projectName(store.project) })),
+              h('label', { class: 'field wide' }, t('settings.rounding'), rounding),
+              h('p', { class: 'muted small' }, t('settings.roundingTip'))
+            ]
+          : [])
       ],
       ok => {
         if (!ok) return
@@ -6459,7 +6622,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           store.author = name
           writeLs(AUTHOR_KEY, name)
         }
-        if (!store.readOnly) store.setRounding(rounding.value as Rounding)
+        if (projectOpen && !store.readOnly) store.setRounding(rounding.value as Rounding)
         renderAll()
         status(t('settings.saved'))
       }
@@ -6571,8 +6734,9 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const layouts = engine.layouts()
     const cur = layouts.find(l => l.id === layoutId)
     const model = layouts.find(l => l.isModel)
-    if (!cur || cur.isModel || !model) return
     const vps = engine.viewports?.() ?? []
+    // a PDF page has no model sheet: its viewports state their scales themselves
+    if (!cur || cur.isModel || (!model && !vps.some(v => v.metresPerUnit !== undefined))) return
     // no viewports and no regions made from them: nothing to do
     if (!vps.length && !store.scaleRegionsOf(drawingId, layoutId).some(r => r.viewportId)) return
     const done = store.viewportSheetDone(drawingId, layoutId)
@@ -6583,7 +6747,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const lockedKey = `vpLocked|${key}`
     let r: ReturnType<typeof store.syncViewportRegions>
     try {
-      r = store.syncViewportRegions(drawingId, layoutId, model.id, vps, { create: !done && !measured && vps.length > 0, record: false })
+      r = store.syncViewportRegions(drawingId, layoutId, model?.id, vps, { create: !done && !measured && vps.length > 0, record: false })
     } catch (e) {
       if (!(e instanceof LockedError)) throw e
       const message = t('status.viewportLocked', { sheet: cur.name, error: e.message })
@@ -6618,8 +6782,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const sh = sheet()
     const model = engine.layouts().find(l => l.isModel)
     const vps = engine.viewports?.() ?? []
-    if (!sh || !model || !vps.length) return status(t('why.noViewports'), 'warn')
-    const r = await changeScale(t('dlg.scaleChange.viewports', { sheet: sh.layoutName }), () => store.syncViewportRegions(sh.drawingId, sh.layoutId, model.id, vps, { create: true, record: true }), beforeAsk)
+    if (!sh || (!model && !vps.some(v => v.metresPerUnit !== undefined)) || !vps.length) return status(t('why.noViewports'), 'warn')
+    const r = await changeScale(t('dlg.scaleChange.viewports', { sheet: sh.layoutName }), () => store.syncViewportRegions(sh.drawingId, sh.layoutId, model?.id, vps, { create: true, record: true }), beforeAsk)
     if (!r) return
     status(r.added || r.updated || r.removed ? t('status.viewportRegionsMade', { n: r.added, changed: r.changed }) : t('status.viewportRegionsNone'), 'info', r.added || r.updated || r.removed ? undoAction() : undefined)
   }
@@ -7013,7 +7177,7 @@ function buildShell(cmds: Commands): HTMLElement {
       id: 'project',
       label: 'tab.project',
       groups: [
-        { title: 'grp.project', ctls: ['prj.projects', { stack: ['prj.new', 'prj.rename'] }] },
+        { title: 'grp.project', ctls: ['prj.projects', { stack: ['prj.new', 'prj.rename', 'prj.close'] }] },
         { title: 'grp.package', ctls: ['prj.importPackage', 'prj.exportPackage'] },
         { title: 'grp.exchange', ctls: ['prj.import', 'prj.export', { stack: ['prj.csv', 'prj.xlsx', 'prj.quantities'] }] },
         { title: 'grp.workbook', ctls: ['wb.panel', { stack: ['prj.variables', 'prj.boq'] }] },

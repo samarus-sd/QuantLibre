@@ -11,7 +11,11 @@ export interface SnapPoint {
 }
 
 export type SnapGeom =
-  | { kind: 'curve'; vertices: BulgeVertex[]; closed: boolean }
+  /**
+   * `smooth`: the vertices sample a smooth curve, only its first and last are ends. `sampled`: an outline whose
+   * curved edges are sampled (a hatch): only its corners are ends, each edge between corners has one middle.
+   */
+  | { kind: 'curve'; vertices: BulgeVertex[]; closed: boolean; smooth?: boolean; sampled?: boolean }
   | { kind: 'circle'; center: Pt; radius: number }
   | { kind: 'arc'; center: Pt; radius: number; start: number; end: number }
 
@@ -38,6 +42,55 @@ function closestOnSegment(p: Pt, a: Pt, b: Pt): Pt {
   return { x: a.x + t * dx, y: a.y + t * dy }
 }
 
+/** The point at a share `t` of the length of an open polyline of straight segments. */
+function alongPolyline(v: readonly Pt[], t: number): Pt {
+  let total = 0
+  for (let i = 1; i < v.length; i++) total += dist(v[i - 1], v[i])
+  let left = total * t
+  for (let i = 1; i < v.length; i++) {
+    const l = dist(v[i - 1], v[i])
+    if (l >= left && l > 0) {
+      const k = left / l
+      return { x: v[i - 1].x + (v[i].x - v[i - 1].x) * k, y: v[i - 1].y + (v[i].y - v[i - 1].y) * k }
+    }
+    left -= l
+  }
+  return { x: v[v.length - 1].x, y: v[v.length - 1].y }
+}
+
+/** Turn at a vertex beyond which a sampled outline has a corner there (a sampled arc turns less at each sample). */
+const CORNER_TURN = (15 * Math.PI) / 180
+
+/**
+ * Corners of a sampled outline (indices of its vertices): where it turns by more than `CORNER_TURN`, and the
+ * first and last vertex of an open one. Repeated points are skipped.
+ */
+function cornersOf(v: readonly Pt[], closed: boolean): number[] {
+  const n = v.length
+  const out: number[] = []
+  const step = (i: number, d: 1 | -1): Pt | undefined => {
+    for (let k = 1; k < n; k++) {
+      const j = closed ? (i + d * k + n) % n : i + d * k
+      if (j < 0 || j >= n) return undefined
+      if (dist(v[j], v[i]) > 1e-9) return v[j]
+    }
+    return undefined
+  }
+  for (let i = 0; i < n; i++) {
+    const a = step(i, -1)
+    const b = step(i, 1)
+    if (!a || !b) {
+      if (!closed) out.push(i)
+      continue
+    }
+    const t1 = Math.atan2(v[i].y - a.y, v[i].x - a.x)
+    const t2 = Math.atan2(b.y - v[i].y, b.x - v[i].x)
+    const turn = Math.abs(Math.atan2(Math.sin(t2 - t1), Math.cos(t2 - t1)))
+    if (turn > CORNER_TURN) out.push(i)
+  }
+  return out
+}
+
 const norm = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
 function onArc(angle: number, start: number, end: number): boolean {
   const sweep = norm(end - start) || 2 * Math.PI
@@ -51,9 +104,29 @@ export function snapPointsOf(g: SnapGeom, modes: ReadonlySet<SnapKind>, cursor: 
   if (g.kind === 'curve') {
     const v = g.vertices
     const n = v.length
-    for (const q of v) add('end', { x: q.x, y: q.y })
     const segs = g.closed ? n : n - 1
-    for (let i = 0; i < segs; i++) add('mid', bulgeMidpoint(v[i], v[(i + 1) % n], v[i].bulge ?? 0))
+    if (g.smooth) {
+      // samples of one smooth curve: its ends and the middle of its length
+      if (!g.closed && n > 1) {
+        add('end', { x: v[0].x, y: v[0].y })
+        add('end', { x: v[n - 1].x, y: v[n - 1].y })
+        if (modes.has('mid')) add('mid', alongPolyline(v, 0.5))
+      }
+    } else if (g.sampled) {
+      // corners are ends; an edge between two corners (straight or a sampled arc) has its middle
+      const c = cornersOf(v, g.closed)
+      for (const i of c) add('end', { x: v[i].x, y: v[i].y })
+      if (modes.has('mid'))
+        for (let k = 0; k + (g.closed ? 0 : 1) < c.length; k++) {
+          const i = c[k]
+          const j = c[(k + 1) % c.length]
+          const run = j > i ? v.slice(i, j + 1) : [...v.slice(i), ...v.slice(0, j + 1)]
+          if (run.length > 1) add('mid', alongPolyline(run, 0.5))
+        }
+    } else {
+      for (const q of v) add('end', { x: q.x, y: q.y })
+      for (let i = 0; i < segs; i++) add('mid', bulgeMidpoint(v[i], v[(i + 1) % n], v[i].bulge ?? 0))
+    }
     if (modes.has('nearest') && n > 1) {
       const pts = tessellateBulgePolyline(v, g.closed)
       let best: Pt | undefined

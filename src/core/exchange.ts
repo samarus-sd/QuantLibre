@@ -514,7 +514,8 @@ function scaleRegion(v: unknown, path: string): ScaleRegion {
     createdAt: str(x.createdAt ?? '', `${path}.createdAt`)
   }
   // a region must say how to scale: its own value, its viewport, or not to scale
-  const usable = r.notToScale || (r.source === 'viewport' ? !!r.viewportScale && !!r.modelLayoutId : r.metresPerUnit !== undefined)
+  // a viewport of a PDF page carries the scale its file states (no model sheet)
+  const usable = r.notToScale || (r.source === 'viewport' ? (!!r.viewportScale && !!r.modelLayoutId) || r.metresPerUnit !== undefined : r.metresPerUnit !== undefined)
   if (!usable) fail(`${path}.metresPerUnit`, t('val.positive'))
   return r
 }

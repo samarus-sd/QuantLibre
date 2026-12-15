@@ -32,7 +32,7 @@ QuantLibre runs entirely in your browser. There is no server to install, no regi
 - The only thing the application may download is **font files**, from a font repository URL (by default an open public repository, or your own server). Only fonts are requested; drawings are never sent. You can also switch to "only fonts in this browser" and work fully offline (see [Fonts](#fonts-panel)).
 - Because storage belongs to one browser profile, moving a project to another computer or browser needs a [project package](#project-package-quantlibre).
 
-**Demo project.** To try QuantLibre without drawings of your own, press **Open the demo project** on the empty drawing area. It loads a made-up two-storey office building: two floor plans with about 340 measurements in group folders (slabs and columns, walls, doors and windows, floor finishes and ceilings, sanitary ware, furniture), zones by floor, room and use, variables, group and workbook formulas and a priced workbook. It opens like a [project package](#project-package-quantlibre) and is stored in this browser like any other project; you can change it freely. Opening it again replaces it with the original (QuantLibre asks first).
+**Demo project.** To try QuantLibre without drawings of your own, press **Open the demo project** on the empty drawing area. It loads a made-up two-storey office building: two floor plans (DWG) and a PDF with the site plan and the elevations, about 440 measurements in group folders (slabs and columns, walls, doors and windows, floor finishes and ceilings, sanitary ware, furniture, external works, façades), the PDF's viewports at 1:200, 1:100 and 1:20 as scale regions, zones by floor, room and use, variables, group and workbook formulas and a priced workbook. It opens like a [project package](#project-package-quantlibre) and is stored in this browser like any other project; you can change it freely. Opening it again replaces it with the original (QuantLibre asks first).
 
 **Languages.** The interface is available in English (default), Spanish and Russian. Switch the language at any time from the top bar; the open drawing stays open. Your choice is remembered in the browser.
 
@@ -143,9 +143,9 @@ Click a drawing in the tree. A progress panel shows the stages (reading the file
 
 Besides DWG and DXF, a drawing can be a **PDF** file or a **picture** (PNG, JPEG): add them like any drawing.
 
-- **PDF.** Each page is a sheet of the drawing, named "Page 1", "Page 2", … with the page label of the file when it has one ("Page 3 (A-101)"). Like the layout names of a DWG, these names come from the file and are the same in every interface language, so measurements, checks and exports always name the sheet the same way. Opening a page turns its vector content into drawing objects: lines, polylines, arcs and circles, texts, filled areas, and a content repeated on the page (a symbol drawn the same way many times) into blocks. Measuring by object, snap, "All such blocks" and "Room by click" therefore work on a vector PDF as on a DWG. Only the page shown is converted; switching to another page converts that one ("Preparing the page…"). Each page keeps its own view and rotation, and layers you switch off stay off on the other pages. If a page cannot be shown, a message says so and the page shown before stays; click the page again to retry. At most 500 pages of a file are offered as sheets — a message says how many are left out. A PDF protected by a password cannot be opened: save a copy without the password. A scanned page is a picture inside the PDF: it is shown, and you measure on it by points.
+- **PDF.** Each page is a sheet of the drawing, named "Page 1", "Page 2", … with the page label of the file when it has one ("Page 3 (A-101)"). Like the layout names of a DWG, these names come from the file and are the same in every interface language, so measurements, checks and exports always name the sheet the same way. Opening a page turns its vector content into drawing objects: lines, polylines, arcs, circles and curves, texts, filled areas (with their gradients and transparency), pictures (their transparent parts stay transparent; a picture over 50 million pixels is left out), and a content repeated on the page (a symbol drawn the same way many times) into blocks. Only what the page shows is kept: content cut off by a clipping frame is cut there too. A dashed line that the PDF draws dash by dash becomes one dashed line. Text stays text, also when the PDF does not say which characters its font draws. Text in Helvetica, a standard PDF font that the file does not include, is drawn with Arial (same widths) and is not reported as a missing font; other fonts the file does not include are listed as missing in **Fonts**, where you choose their replacement. The layers of the PDF become layers, with their names, their tree and their visibility as the file opens them; comments and other markups of the page go on a layer of their own, `PDF_MARKUPS`. Measuring by object, snap, "All such blocks" and "Room by click" therefore work on a vector PDF as on a DWG. Only the page shown is converted; switching to another page converts that one ("Preparing the page…"). Each page keeps its own view and rotation, and layers you switch off stay off on the other pages. If a page cannot be shown, a message says so and the page shown before stays; click the page again to retry. At most 500 pages of a file are offered as sheets — a message says how many are left out. A PDF protected by a password cannot be opened: save a copy without the password. A scanned page is a picture inside the PDF: it is shown, and you measure on it by points.
 - **Picture.** A PNG or JPEG is one sheet with the picture on it. There are no objects: measure by points. A photo is shown upright as the camera recorded it. Pictures of more than 150 million pixels (an A0 scan at 300 dpi is about 140 million) are not opened: scale them down first.
-- **Scale.** A PDF page is in millimetres of the paper (1 point = 0.3528 mm); a picture is sized by the resolution its file states (96 dpi if it states none). The scale is therefore *not checked*: calibrate every sheet (see [Calibration](#calibration)) — on a plan at 1:100, a known dimension of 5 m — before measuring.
+- **Scale.** A PDF page is in millimetres of the paper (1 point = 0.3528 mm); a picture is sized by the resolution its file states (96 dpi if it states none). When the PDF states the scale of its views (many CAD programs write it for each viewport of a sheet), each of them becomes a [scale region](#scale-regions) with that scale, as the viewports of a DWG paper sheet do; a scale that is a hair off a whole ratio (1:19.99) is taken as that ratio. These scales come from the file and are *not checked*. Anywhere else on the page, and on a picture, calibrate the sheet (see [Calibration](#calibration)) — on a plan at 1:100, a known dimension of 5 m — before measuring.
 - **Revisions** of a PDF or a picture are added as for a DWG, but they are not compared: every measurement of the drawing is marked to check (see [Revisions](#10-revisions)). A new revision must be a file of the same kind.
 - TIFF pictures are not supported: save the scan as PNG or PDF.
 
@@ -171,7 +171,7 @@ Besides DWG and DXF, a drawing can be a **PDF** file or a **picture** (PNG, JPEG
 
 ### Layers
 
-Open the layers panel with **L** (or View → Layers). It lists the layers with a search field and a switch for each.
+Open the layers panel with **L** (or View → Layers). It lists the layers with a search field and a switch for each. A PDF page shows the layer tree of its file first (a branch has a switch and **Only this layer** for all the layers under it), then the other layers.
 
 - **Show all**, **Hide all** and **Invert** (they apply to the search result when the list is filtered).
 - **Only this layer** isolates one layer.
@@ -245,7 +245,7 @@ An area or a volume always shows its **perimeter** (cut-outs included) and a vol
 
 ### Colours
 
-Pick one of the named colours (Blue, Red, Green, Purple, Orange, Teal, Mustard, Slate, Pink, Dark cyan) in the group window or with the **Colour** drop-down (ribbon). For a colour of your own, use the last square of the palette in the group window, or **Other colour…** in the drop-down: a window in the middle of the screen shows a sample, the system colour picker and the code (`#RRGGBB`, which you can type); **Apply** sets the colour, **Close** leaves it as it was. The drop-down shows the code of a group's own colour. The selected group is highlighted on the drawing (thicker lines with a glow in the group colour) while the others are dimmed. Double-click a group to show its measurements.
+Pick one of the named colours (Blue, Red, Green, Purple, Orange, Teal, Mustard, Slate, Pink, Dark cyan) in the group window or with the **Colour** drop-down (ribbon). For a colour of your own, use the last square of the palette in the group window, which opens the colour window described next (the square then shows the colour, and the markers of a count group take it), or **Other colour…** in the drop-down: a window in the middle of the screen shows a sample, the system colour picker and the code (`#RRGGBB`, which you can type); **Apply** sets the colour, **Close** leaves it as it was. The drop-down shows the code of a group's own colour. The selected group is highlighted on the drawing (thicker lines with a glow in the group colour) while the others are dimmed. Double-click a group to show its measurements.
 
 ### Callouts on the drawing
 
@@ -261,7 +261,7 @@ Callouts appear only under the cursor (a few pixels around a line or marker are 
 
 ### Count markers
 
-A count without an object to show (a count by points, an object no longer found) is marked on the sheet by a marker. Markers are shown while you count; otherwise only for the selected measurements, the one under the cursor, counts that have a label (**Labels** on) and counts a new revision touched, so the drawing stays clean (pointing at the place of a count still shows its marker and callout). An older revision is shown by markers, as it was counted. On the current drawing, counted objects are shown as themselves. Choose the shape (Circle, Square, Triangle, Diamond, Cross, X mark, Star, Hexagon) and the size (6–40 px) in the group window or with **Marker** (Measure tab).
+A count without an object to show (a count by points, an object no longer found) is marked on the sheet by a marker. Markers are shown while you count; otherwise only for the selected measurements, the counts of the selected group (or of the groups of the selected folder), the one under the cursor, counts that have a label (**Labels** on) and counts a new revision touched, so the drawing stays clean (pointing at the place of a count still shows its marker and callout). An older revision is shown by markers, as it was counted. On the current drawing, counted objects are shown as themselves. Choose the shape (Circle, Square, Triangle, Diamond, Cross, X mark, Star, Hexagon) and the size (6–40 px) in the group window or with **Marker** (Measure tab).
 
 ### Folders
 
@@ -348,7 +348,7 @@ Two areas of one group lying over each other count the same floor twice. When a 
 
 ### Snap
 
-Object snap is toggled with **F3** (group **Snap** on the Measure tab). Modes: End, Mid (including arc segments), Center, Quadrant, Intersection, Perpendicular, Tangent, Nearest, Insertion. The defaults are End, Mid and Center. Pick modes in **Snap modes** (Measure tab, or the arrow next to Snap on the Home tab); enabling more modes can be slower on large drawings. A marker shows the snap point as you move.
+Object snap is toggled with **F3** (group **Snap** on the Measure tab). Modes: End, Mid (including arc segments), Center, Quadrant, Intersection, Perpendicular, Tangent, Nearest, Insertion. The defaults are End, Mid and Center. Pick modes in **Snap modes** (Measure tab, or the arrow next to Snap on the Home tab); enabling more modes can be slower on large drawings. A marker shows the snap point as you move. Snap works on lines, polylines, arcs, circles, ellipses and curves, and on the edges of filled areas (a PDF draws many walls and rooms as fills): their corners are ends, and each edge between two corners, straight or curved, has one middle.
 
 - **Perpendicular** — the foot of the perpendicular from the last point of the figure to a line, an arc or a circle; **Tangent** — the tangent point from the last point to an arc or a circle. Both need a last point (from the second point on).
 - **Ortho** (**F8**) keeps the next point straight across or along from the last one; **Polar** (**F10**) keeps it on directions in steps of an angle (15° by default; **Polar angle** sets 5°–90°). A dashed guide shows the direction. An object snap wins over ortho and polar. The status bar shows which is on; both are kept in this browser.
@@ -380,7 +380,7 @@ On a paper sheet whose viewports are scale regions, the sheet's own scale only c
 A part of a sheet can have its own scale: a detail drawn at 1:20 next to a plan at 1:100, or each viewport of a paper sheet. A measurement uses the scale of the region its points lie in; outside the regions it uses the sheet scale.
 
 - **Scale region** (Drawings tab, group *Sheet scale*): draw its outline — **By points** (click the corners, close with **Enter**, a right click or the first point; **Shift** at the first corner makes a rectangle), **Rectangle** (two opposite corners) or **By object** (a closed polyline or circle around the detail) — then choose the scale: **1 : N** against the drawing units (a detail at 1:20 on a millimetre sheet is 1 : 20), **Calibrate by two points** inside the region, or **Not to scale**.
-- **Viewports of a paper sheet** become regions by themselves the first time the sheet is shown, as long as nothing is measured on it yet. Their scale is the viewport scale applied to the model sheet's scale, so calibrating the model updates them too. On a sheet that already has measurements use **From viewports**; the status bar tells you when such a sheet is shown.
+- **Viewports of a paper sheet** become regions by themselves the first time the sheet is shown, as long as nothing is measured on it yet. Their scale is the viewport scale applied to the model sheet's scale, so calibrating the model updates them too. On a PDF page, the views whose scale the file states become regions the same way, with the stated scale (there is no model sheet to calibrate: check or change it in **Scale regions**). On a sheet that already has measurements use **From viewports**; the status bar tells you when such a sheet is shown.
 - A measurement picked by object through a viewport always uses that viewport's region, even when the object runs outside its frame.
 - **Not to scale** regions refuse lengths and areas by points or by object (counts are allowed), and points of a measurement cannot be dragged into them. A region that already holds measurements cannot be marked not to scale, and a region cannot be deleted when that would leave its measurements in a region that is not to scale. A measurement that still ends up there (for example in a project from a file) is reported in the status bar and marked in Details and in its callout: its value uses the sheet scale and should be moved or deleted.
 - When a new file of the drawing has another viewport scale or frame, showing the sheet recalculates its measurements as one undo step and says so in the status bar. A region whose viewport is no longer in the drawing is deleted when nothing is measured in it; otherwise it keeps its old frame and scale, the status bar tells you, and the **Scale regions** window marks it.
@@ -476,7 +476,7 @@ Zones classify measurements, for example by floor and room, so you can total the
 
 ### Categories and zones
 
-- By default there are two categories, "Floor" and "Room". Add your own with **Category** in the Zones tab, and add zones with **New zone** (also in the zone menu of the measuring bar).
+- By default there are two categories, "Floor" and "Room". Add your own with **+ Category** in the Zones tab, and add zones with **New zone** (also in the zone menu of the measuring bar).
 - Rename and delete categories and zones from their action menus (the ☰ button or a right click). Deleting a zone offers to move its measurements to another zone or leave them without a zone.
 
 ### Current zone
@@ -507,7 +507,7 @@ The quickest way is the zone menu in the measuring bar: pick the zone, then **De
 
 ### Totals by zone and filter
 
-The **Zones** tab shows, for each category, the number of measurements and the total of the groups in the table by zone (the filters of the other categories apply). Click a zone to filter by it; click more zones to add them, "show all" to clear the category.
+The **Zones** tab has a tab for each category (with the number of its zones, and a filter mark when it filters the table); **+ Category** adds one, and the menu of a category tab (right click, or ☰ beside **New zone**) renames, marks required or deletes it. The table of the category shown lists its zones across the panel: the number of measurements and the total of the groups in the table by zone (the filters of the other categories apply), the current zone marked with a dot. Click a zone to filter by it; click more zones to add them, "show all" to clear the category.
 
 The zone filter is also shown above the measurements table as `Floor: all ▾` buttons. You can pick several zones of a category at once, and "(without a zone)" for measurements that have none. The filter limits the totals in the groups tree, the table and the CSV export; while it is on, a filter mark appears next to **Measurement groups** (click it to show all).
 
@@ -593,12 +593,14 @@ A status can **freeze** measurements (Approved does by default): a frozen measur
 
 Every change is saved to the browser at once. Nothing needs to be saved manually. The **Projects** command lists the projects stored in this browser, and **New** starts another one. Projects can be renamed and deleted.
 
+**Close** (File menu, Project tab) closes the project — it stays in **Projects** — and shows the start screen. With no project open the title bar shows no name, and only what opens or starts a project is available: **Projects**, **New**, **Open package**, importing a project file, the demo project, and **Add**: adding drawings (or dropping files into the window) starts a new project. The app also starts here the first time, and after a project was closed it starts here again.
+
 ### Settings
 
 **Settings** (Project tab, File menu):
 
 - **Your name** — kept in this browser and stored with every measurement you make or change (Details, CSV). There is no sign-in: anyone working in this browser works under this name.
-- **Rounded column** — of this project: up to a whole number, up to 0.01, or no rounding.
+- **Rounded column** — of this project: up to a whole number, up to 0.01, or no rounding. Shown only while a project is open.
 
 ### Several tabs
 

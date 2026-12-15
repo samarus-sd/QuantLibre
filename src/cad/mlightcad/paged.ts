@@ -1,8 +1,5 @@
-// PDF files and pictures shown in place of a drawing. A PDF page is imported into the model space of an empty
-// document by the PDF plugin of mlightcad (`@mlightcad/cad-pdf-plugin`, MIT; PDF.js inside, Apache-2.0): lines,
-// arcs, texts, fills, repeated forms as blocks, embedded pictures as raster images. A picture (PNG, JPEG) becomes
-// one raster image. Both are loaded on demand: they cost nothing until a PDF or a picture is opened.
-import type { AcApContext } from '@mlightcad/cad-simple-viewer'
+// Pictures (PNG, JPEG) shown in place of a drawing: one raster image in the model space of an empty document.
+// A PDF page is put into such a document by pdfImport.ts.
 import { type AcDbDatabase, AcDbRasterImage, AcDbRasterImageDef, AcGePoint2d, AcGePoint3d } from '@mlightcad/data-model'
 
 import { DEFAULT_IMAGE_DPI, imageDpi, imageHeader, shownImageSize } from '../../core/fileKinds'
@@ -11,104 +8,10 @@ import { CadError } from '../engine'
 /** An empty drawing in millimetres (INSUNITS 4): the base a PDF page or a picture is put into. */
 export const EMPTY_DXF = ['0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1027', '9', '$INSUNITS', '70', '4', '9', '$MEASUREMENT', '70', '1', '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES', '0', 'ENDSEC', '0', 'EOF', ''].join('\n')
 
-/** Most pages read from one PDF (a larger set is cut: its later pages are not offered). */
-export const MAX_PDF_PAGES = 500
 /** Longest side of a picture given to the view; a larger one is scaled down (its size on the sheet stays). */
 const MAX_IMAGE_SIDE = 8192
 /** Most pixels of a picture decoded (an A0 scan at 300 dpi is 140 million): a larger one is refused before it is. */
 export const MAX_IMAGE_PIXELS = 150e6
-
-/** Where PDF.js finds its worker, CMaps and standard fonts (served by the app from /pdfjs). */
-export interface PdfAssets {
-  /** Folder URL ending in `/`. */
-  baseUrl: string
-}
-
-type PdfJs = typeof import('pdfjs-dist')
-type PdfPlugin = typeof import('@mlightcad/cad-pdf-plugin')
-
-let pdfjs: Promise<PdfJs> | undefined
-let plugin: Promise<PdfPlugin> | undefined
-
-function urls(a: PdfAssets) {
-  return { worker: `${a.baseUrl}pdf.worker.min.mjs`, cMapUrl: `${a.baseUrl}cmaps/`, standardFontDataUrl: `${a.baseUrl}standard_fonts/` }
-}
-
-function loadPdfJs(a: PdfAssets): Promise<PdfJs> {
-  pdfjs ??= import('pdfjs-dist').then(m => {
-    m.GlobalWorkerOptions.workerSrc = urls(a).worker
-    return m
-  })
-  return pdfjs
-}
-
-function loadPlugin(a: PdfAssets): Promise<PdfPlugin> {
-  // read by the plugin's copy of PDF.js when it loads (see vite.config.ts: pdfWorkerFromApp)
-  const g = globalThis as { __qlPdfWorkerSrc?: string; __qlPdfWasmUrl?: string }
-  g.__qlPdfWorkerSrc = urls(a).worker
-  g.__qlPdfWasmUrl = `${a.baseUrl}wasm/`
-  plugin ??= import('@mlightcad/cad-pdf-plugin').then(m => {
-    const u = urls(a)
-    m.acapPdfSetImportResourceUrls({ cMapUrl: u.cMapUrl, standardFontDataUrl: u.standardFontDataUrl })
-    return m
-  })
-  return plugin
-}
-
-/** Pages of a PDF: their number and labels ("A-101", "iii"), if the file gives them. */
-export interface PdfPages {
-  /** Pages offered (at most `MAX_PDF_PAGES`). */
-  count: number
-  /** Pages in the file. */
-  total: number
-  labels?: (string | null)[]
-}
-
-/** Count the pages of a PDF (the bytes are copied: PDF.js takes over the buffer it is given). */
-export async function readPdfPages(data: ArrayBuffer, a: PdfAssets): Promise<PdfPages> {
-  const lib = await loadPdfJs(a)
-  const u = urls(a)
-  const task = lib.getDocument({
-    data: new Uint8Array(data.slice(0)),
-    cMapUrl: u.cMapUrl,
-    cMapPacked: true,
-    standardFontDataUrl: u.standardFontDataUrl,
-    // no forms and no fonts loaded: only the page count is wanted
-    enableXfa: false,
-    disableFontFace: true,
-    stopAtErrors: false
-  })
-  try {
-    let doc: Awaited<typeof task.promise>
-    try {
-      doc = await task.promise
-    } catch (e) {
-      throw new CadError((e as Error)?.name === 'PasswordException' ? 'pdfPassword' : 'pdfInvalid', {}, { cause: e })
-    }
-    const labels = await doc.getPageLabels().catch(() => null)
-    return { count: Math.min(doc.numPages, MAX_PDF_PAGES), total: doc.numPages, labels: labels ?? undefined }
-  } finally {
-    await task.destroy()
-  }
-}
-
-/**
- * Import one page (1-based) into the model space of the document of `context`: 1 PDF point = 25.4/72 mm, the
- * page's lower left corner at the origin. Exploded-text and hatch recognition are off: they took most of the
- * time (140 s vs 1.8 s on an A1 plan) and give nothing to measure by.
- */
-export async function importPdfPage(context: AcApContext, data: ArrayBuffer, page: number, a: PdfAssets): Promise<void> {
-  const m = await loadPlugin(a)
-  await new m.AcApPdfImportConvertor().convert(context, data.slice(0), {
-    mode: 'recover',
-    pageNumber: page,
-    insertionPoint: { x: 0, y: 0 },
-    scale: 1,
-    recognizeDimensions: false,
-    recognizeExplodedText: false,
-    recognizeHatches: false
-  })
-}
 
 /**
  * Put a picture (PNG, JPEG) into model space as one raster image: lower left corner at the origin, its size in

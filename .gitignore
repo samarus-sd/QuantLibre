@@ -4,6 +4,8 @@
 node_modules/
 dist/
 dist-ssr/
+# full PDFium build for Node (pdfium/build.sh); the application's build is in src/cad/pdfium/vendor/
+pdfium/out/
 *.tsbuildinfo
 .vite/
 .vitest/

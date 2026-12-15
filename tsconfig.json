@@ -13,7 +13,8 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "useDefineForClassFields": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": { "@pdf-plugin-lib/*": ["./node_modules/@mlightcad/cad-pdf-plugin/lib/*"] }
   },
   "include": ["src", "tests", "vite.config.ts"]
 }

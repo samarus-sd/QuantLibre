@@ -66,7 +66,7 @@ The application includes the following components under their own licenses:
 | LibreDWG DWG parser: `@mlightcad/libredwg-web` (WebAssembly build of [LibreDWG](https://github.com/LibreDWG/libredwg)) and `@mlightcad/libredwg-converter` | GPL-3.0 | [libredwg-web](https://github.com/mlightcad/libredwg-web), [realdwg-web](https://github.com/mlightcad/realdwg-web) |
 | mlightcad viewer, renderer, data model, PDF and text components | MIT | [cad-viewer](https://github.com/mlightcad/cad-viewer), [realdwg-web](https://github.com/mlightcad/realdwg-web) |
 | `emf-converter` (OLE pictures), with its WebP decoder from libwebp and inflate from pako | Apache-2.0; libwebp BSD-3-Clause; pako MIT and Zlib | [emf-converter](https://github.com/ChristopherVR/emf-converter) |
-| PDF.js (`pdfjs-dist`, also inside the mlightcad PDF import component), with its JBIG2, OpenJPEG and QCMS decoders | Apache-2.0; decoders BSD | [pdf.js](https://github.com/mozilla/pdf.js) |
+| PDFium (WebAssembly build, reads PDF files), with FreeType, HarfBuzz, ICU, libjpeg-turbo, OpenJPEG, Little CMS, libpng, zlib, Brotli, Abseil, Highway and other libraries linked into it; full texts in [public/licenses/pdfium.txt](public/licenses/pdfium.txt); built from the sources and scripts in [pdfium/](pdfium/README.md) | BSD-3-Clause; the libraries BSD-style, MIT, FreeType, ICU, IJG, zlib, Apache-2.0 | [pdfium](https://pdfium.googlesource.com/pdfium/) |
 | three.js, immer, fflate, lodash-es, pdf-lib, opentype.js, polygon-clipping, splaytree and their dependencies | MIT | npm |
 | idb | ISC | npm |
 | polybool, tslib | 0BSD | npm |

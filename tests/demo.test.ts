@@ -26,6 +26,12 @@ describe('demo project', () => {
     // every drawing of the project is in the package
     const files = new Set(pkg.files.map(f => f.sha256))
     for (const d of p.drawings) expect(files.has(d.fileId)).toBe(true)
+    // a vector PDF too, measured in the scale regions its viewports state
+    const pdf = p.drawings.find(d => d.name.toLowerCase().endsWith('.pdf'))
+    expect(pdf).toBeDefined()
+    const regions = (p.scaleRegions ?? []).filter(r => r.drawingId === pdf!.id && r.source === 'viewport')
+    expect(regions.length).toBeGreaterThan(1)
+    expect(p.lines.filter(l => l.drawingId === pdf!.id && l.scaleRegionId).length).toBeGreaterThan(5)
   })
 
   it('has measurements in folders and no errors or warnings', async () => {
@@ -37,10 +43,12 @@ describe('demo project', () => {
     expect(total).toBeGreaterThan(0)
   })
 
-  it('counts by object: the drawing highlights the counted objects, not markers', async () => {
+  it('counts by object on the DWG drawings: the drawing highlights the counted objects, not markers', async () => {
     const p = projectFromJson((await readPackage(await demoBytes())).projectJson)
     const counts = new Set(p.groups.filter(g => g.kind === 'count').map(g => g.id))
-    const lines = p.lines.filter(l => counts.has(l.groupId) && l.method !== 'manual')
+    // the PDF is counted by points (markers)
+    const dwg = new Set(p.drawings.filter(d => d.name.toLowerCase().endsWith('.dwg')).map(d => d.id))
+    const lines = p.lines.filter(l => counts.has(l.groupId) && l.method !== 'manual' && dwg.has(l.drawingId))
     expect(lines.length).toBeGreaterThan(100)
     // what the drawing looks the object up by: the path of one counted object, the block of "all such blocks"
     const found = (l: (typeof lines)[number]) => {

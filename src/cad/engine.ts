@@ -43,7 +43,11 @@ export interface CadLayout {
 
 /** Geometry of a picked object in the coordinates of the active layout. */
 export type CadGeometry =
-  | { kind: 'curve'; vertices: BulgeVertex[]; closed: boolean }
+  /**
+   * `smooth`: the vertices sample a smooth curve (an ellipse, a spline): only its first and last are ends.
+   * `sampled`: an outline with sampled curved edges (a hatch's ring): only its corners are ends.
+   */
+  | { kind: 'curve'; vertices: BulgeVertex[]; closed: boolean; smooth?: boolean; sampled?: boolean }
   | { kind: 'circle'; center: Pt; radius: number }
   | { kind: 'arc'; center: Pt; radius: number; start: number; end: number }
   /** A hatch or region: its rings and area (from the engine); `parts` — the rings sorted into outer rings and holes. */
@@ -118,6 +122,18 @@ export interface SheetViewport {
   frame: Box
   /** Sheet units per model unit (1:100 in millimetres on both — 0.01). */
   scale: number
+  /**
+   * A viewport of a PDF page (/VP with a measure): it shows no model sheet, its scale is stated by the file —
+   * metres of the real object per sheet unit.
+   */
+  metresPerUnit?: number
+}
+
+/** A branch of a layer tree: a layer, or a label of a group of layers, with what is under it. */
+export interface CadLayerNode {
+  layer?: string
+  label?: string
+  children: CadLayerNode[]
 }
 
 export interface CadLayer {
@@ -382,6 +398,8 @@ export interface CadEngine {
 
   /** Layers of the open drawing. */
   layers(): CadLayer[]
+  /** How the file groups its layers (a PDF's layer tree), if it does: names of its layers in branches. */
+  layerTree?(): CadLayerNode[]
   setLayerVisible(name: string, visible: boolean): void
 
   /** Navigation mode of the left mouse button when no tool is active. */

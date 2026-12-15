@@ -20,8 +20,7 @@ const engine = new MlightcadEngine({
   workersUrl: new URL('./workers/', document.baseURI).href,
   assetsBaseUrl: fontsFromBrowserOnly
     ? new URL('./local-assets/', document.baseURI).href
-    : import.meta.env.VITE_QL_ASSETS_URL || FONT_REPOSITORY,
-  pdfAssetsUrl: new URL('./pdfjs/', document.baseURI).href
+    : import.meta.env.VITE_QL_ASSETS_URL || FONT_REPOSITORY
 })
 
 startApp(document.getElementById('app')!, engine).catch(e => {

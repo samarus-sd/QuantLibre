@@ -55,7 +55,11 @@ export function clipGeometry(g: CadGeometry, regions: readonly ClipRegion[]): Ca
   const same = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y) < 1e-9
   const p = pieces[0]
   if (pieces.length === 1 && p.length === pts.length + (closed ? 1 : 0) && p.every((q, i) => same(q, pts[i % pts.length]))) return [g]
-  return pieces.map(p => ({ kind: 'curve', vertices: p.map(q => ({ x: q.x, y: q.y, bulge: 0 })), closed: false }))
+  // pieces of a circle, an arc or a smooth curve are samples: only their ends are ends
+  const smooth = g.kind !== 'curve' || g.smooth === true
+  // pieces of a sampled outline keep only its corners as ends
+  const sampled = g.kind === 'curve' && g.sampled === true
+  return pieces.map(p => ({ kind: 'curve', vertices: p.map(q => ({ x: q.x, y: q.y, bulge: 0 })), closed: false, ...(smooth ? { smooth } : sampled ? { sampled } : {}) }))
 }
 
 /**
