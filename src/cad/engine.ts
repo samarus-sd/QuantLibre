@@ -267,15 +267,30 @@ export interface PdfPageRequest {
   /** Black lines on white paper instead of the drawing's colours. */
   mono: boolean
   title?: string
+  /**
+   * An exact scale, PDF points per drawing unit: the box (the page's size at this scale) fills the page, with
+   * no padding. The engine may then return a larger page, `insetX` / `insetY` past each edge (cut off by the
+   * caller). The returned page may also be smaller than that, in proportion: the caller draws it at the size of
+   * the page asked for plus the insets (a scale past 1:1 of the drawing's units).
+   */
+  ptPerUnit?: number
+  /** Mark each object in the page's content: handle, type, block name and layer (larger file). */
+  entityMarks?: boolean
 }
 
 export interface PdfPage {
   /** A PDF file of one page, `widthPt × heightPt`. */
   data: Uint8Array
-  /** Where the drawing landed: a page point (PDF points, y up from the page's bottom) = world × scale + offset. */
+  /**
+   * Where the drawing landed: a point of the page asked for (PDF points, y up from its bottom) = world × scale +
+   * offset.
+   */
   scale: number
   offsetX: number
   offsetY: number
+  /** How far the returned page reaches past the page asked for on the left and right, and at top and bottom. */
+  insetX?: number
+  insetY?: number
 }
 
 export interface CadEngineInfo {
@@ -420,7 +435,8 @@ export interface CadEngine {
   toggleBackground(): void
 
   /** Language of the engine's own messages (prompts, notifications), if it supports it. */
-  setUiLocale?(locale: string): void
+  /** The language of the engine's own UI, and our translations of its texts (`path` under its messages → text). */
+  setUiLocale?(locale: string, texts?: Record<string, string>): void
 
   /**
    * A message in the engine's own notification centre (the bell on the drawing), kept with the open

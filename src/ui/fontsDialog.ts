@@ -4,7 +4,7 @@
 import type { CadEngine, CadFont, CadFontChoice } from '../cad/engine'
 import { FONT_FILE_RE, FONT_TABLE_MAX_BYTES, FONT_TABLE_MAX_LINES, type FontSettings, fontNameOfFile, parseFontTable, writeFontTable } from '../app/fonts'
 import { t } from '../i18n'
-import { modal } from './dialogs'
+import { fieldRow, modal, valueDialog } from './dialogs'
 import { pickFolderFiles } from './drawingDialogs'
 import { download, h, replace } from './dom'
 import { icon } from './icons'
@@ -165,8 +165,7 @@ export function fontsDialog(host: FontsDialogHost, drawingTitle: string | undefi
     const available = new Set(catalog.map(c => c.name))
     replace(
       mapBox,
-      h('div', { class: 'gcap' }, t('fonts.table')),
-      h('p', { class: 'muted small' }, t('fonts.tableNote')),
+      h('p', { class: 'pd-note fonts-lead' }, t('fonts.tableNote')),
       entries.length
         ? h(
             'div',
@@ -174,7 +173,7 @@ export function fontsDialog(host: FontsDialogHost, drawingTitle: string | undefi
             h(
               'table',
               { class: 'fonts-table' },
-              h('thead', null, h('tr', null, h('th', null, t('fonts.col.font')), h('th', null, t('fonts.col.drawnWith')), h('th'))),
+              h('thead', null, h('tr', null, h('th', null, t('fonts.col.font')), h('th', null, t('fonts.col.replacement')), h('th'))),
               h(
                 'tbody',
                 null,
@@ -194,27 +193,32 @@ export function fontsDialog(host: FontsDialogHost, drawingTitle: string | undefi
               )
             )
           )
-        : h('p', { class: 'muted' }, t('fonts.tableEmpty')),
-      h(
-        'div',
-        { class: 'row fonts-actions' },
-        h('button', { type: 'button', class: 'btn small', onclick: importTable }, icon('import', 'ico xs'), t('fonts.tableImport')),
-        h('button', { type: 'button', class: 'btn small', disabled: !entries.length, onclick: exportTable }, icon('export', 'ico xs'), t('fonts.tableExport'))
-      )
+        : h('p', { class: 'pd-note' }, t('fonts.tableEmpty'))
     )
     replace(
       defaults,
-      h('label', { class: 'field' }, t('fonts.defaultTtf'), choiceSelect(s.defaultTtf, undefined, v => host.update({ ...s, defaultTtf: v }), 'ttf')),
-      h('label', { class: 'field' }, t('fonts.defaultShx'), choiceSelect(s.defaultShx, undefined, v => host.update({ ...s, defaultShx: v }), 'shx'))
+      fieldRow(t('fonts.defaultTtf'), choiceSelect(s.defaultTtf, undefined, v => host.update({ ...s, defaultTtf: v }), 'ttf')),
+      fieldRow(t('fonts.defaultShx'), choiceSelect(s.defaultShx, undefined, v => host.update({ ...s, defaultShx: v }), 'shx')),
+      h(
+        'div',
+        { class: 'pd-field' },
+        h('span', { class: 'pd-label' }, t('fonts.tableLabel')),
+        h(
+          'span',
+          { class: 'row fonts-actions' },
+          h('button', { type: 'button', class: 'btn small', onclick: importTable }, icon('import', 'ico xs'), t('fonts.tableImport')),
+          h('button', { type: 'button', class: 'btn small', disabled: !entries.length, onclick: exportTable }, icon('export', 'ico xs'), t('fonts.tableExport')),
+          h('span', { class: 'muted small' }, t('fonts.tableHint'))
+        )
+      )
     )
     const radio = (value: FontSettings['source'], label: string, note: string) => {
       const r = h('input', { type: 'radio', name: 'fontsource', value, checked: s.source === value })
       r.addEventListener('change', () => host.update({ ...s, source: value }))
-      return h('label', { class: 'radiorow' }, r, h('span', null, h('b', null, label), h('span', { class: 'muted' }, ` — ${note}`)))
+      return h('label', { class: 'pd-check described' }, r, h('span', null, h('span', { class: 'pd-check-label' }, label), h('span', { class: 'pd-check-note' }, note)))
     }
     replace(
       sourceBox,
-      h('div', { class: 'gcap' }, t('fonts.source')),
       radio('repository', t('fonts.source.repo'), t('fonts.source.repoNote')),
       radio('browser', t('fonts.source.browser'), t('fonts.source.browserNote')),
       s.source !== host.startedSource
@@ -223,23 +227,25 @@ export function fontsDialog(host: FontsDialogHost, drawingTitle: string | undefi
     )
   }
 
+  const section = (title: string, ...children: (Node | null)[]) => h('section', { class: 'pd-sec' }, h('h4', null, title), ...children)
   const body = [
-    h('p', { class: 'muted' }, host.startedSource === 'repository' ? t('fonts.introRepo') : t('fonts.introBrowser')),
-    table,
-    h(
-      'div',
-      { class: 'row fonts-actions' },
-      h('button', { type: 'button', class: 'btn small', onclick: () => pickFiles(true) }, icon('plus', 'ico xs'), t('fonts.addFiles')),
-      h('button', { type: 'button', class: 'btn small', onclick: () => void fromFolder() }, icon('folderOpen', 'ico xs'), t('fonts.fromFolder'))
+    section(
+      t('fonts.sec.drawing'),
+      table,
+      h(
+        'div',
+        { class: 'row fonts-actions' },
+        h('button', { type: 'button', class: 'btn small', onclick: () => pickFiles(true) }, icon('plus', 'ico xs'), t('fonts.addFiles')),
+        h('button', { type: 'button', class: 'btn small', onclick: () => void fromFolder() }, icon('folderOpen', 'ico xs'), t('fonts.fromFolder'))
+      ),
+      h('p', { class: 'pd-note' }, t('fonts.license'))
     ),
-    h('p', { class: 'muted small' }, t('fonts.license')),
-    mapBox,
-    defaults,
-    sourceBox
+    section(t('fonts.table'), mapBox, defaults),
+    section(t('fonts.source'), sourceBox)
   ]
   const off = host.onFontsChanged(() => render())
   const dlg = modal(drawingTitle ? t('fonts.titleOf', { name: drawingTitle }) : t('fonts.title'), body, () => off(), t('cmd.close'), false)
-  dlg.classList.add('wide')
+  valueDialog(dlg, 'fonts-dialog')
   void host.engine.fontCatalog?.().then(c => {
     catalog = c
     render()

@@ -9,6 +9,8 @@ APP=_FPDF_InitLibrary,_FPDF_LoadMemDocument,_FPDF_CloseDocument,_FPDF_GetPageCou
 APP=$APP,_FPDF_QL_ExtractPage,_FPDF_QL_GetBuffer,_FPDF_QL_GetJson,_FPDF_QL_GetImageBitmap,_FPDF_QL_GetDocumentJson,_FPDF_QL_Release
 APP=$APP,_FPDFBitmap_GetWidth,_FPDFBitmap_GetHeight,_FPDFBitmap_GetStride
 APP=$APP,_FPDFBitmap_GetFormat,_FPDFBitmap_GetBuffer,_FPDFBitmap_Destroy,_malloc,_free
+# a page drawn as a picture (the preview of a print blank)
+APP=$APP,_FPDF_GetPageWidthF,_FPDF_GetPageHeightF,_FPDFBitmap_Create,_FPDFBitmap_FillRect,_FPDF_RenderPageBitmap
 COMMON=(-s WASM=1 -s MODULARIZE=1 -s EXPORT_ES6=1 -s EXPORT_NAME=createPdfium
   -s ALLOW_MEMORY_GROWTH=1 -s ALLOW_TABLE_GROWTH=1 -s LLD_REPORT_UNDEFINED -s INCOMING_MODULE_JS_API=wasmBinary,locateFile
   -s EXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,UTF16ToString)

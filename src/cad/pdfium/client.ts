@@ -1,7 +1,7 @@
 // The app's side of the PDFium worker: open a PDF once, read its pages from it. The worker starts on the first
 // PDF and stops after a minute without work (WebAssembly memory only grows: stopping gives it back).
 import type { PdfDocJson } from '../../core/pdfPage'
-import type { PdfExtracted, PdfOpened, PdfOpenFailure, PdfWorkerRequest, PdfWorkerResponse } from './protocol'
+import type { PdfExtracted, PdfOpened, PdfOpenFailure, PdfRendered, PdfWorkerRequest, PdfWorkerResponse } from './protocol'
 
 /** A PDF that PDFium could not open. */
 export class PdfOpenError extends Error {
@@ -16,6 +16,8 @@ export interface PdfDocument {
   json: PdfDocJson
   /** One page (1-based). */
   page(n: number, opts?: { annotations?: boolean; images?: boolean }): Promise<PdfExtracted>
+  /** One page (1-based) drawn on white, `widthPx` wide; null — this build cannot draw pages. */
+  render(n: number, widthPx: number): Promise<PdfRendered>
 }
 
 type Request = PdfWorkerRequest extends infer R ? (R extends { id: number } ? Omit<R, 'id'> : never) : never
@@ -85,6 +87,23 @@ export async function openPdf(data: ArrayBuffer, maxPages: number): Promise<PdfD
     pages: d.pages,
     labels: d.labels,
     json: JSON.parse(d.json) as PdfDocJson,
-    page: (n, opts) => call<PdfExtracted>({ op: 'page', doc: d.doc, page: n, annotations: opts?.annotations ?? true, images: opts?.images ?? true })
+    page: (n, opts) => call<PdfExtracted>({ op: 'page', doc: d.doc, page: n, annotations: opts?.annotations ?? true, images: opts?.images ?? true }),
+    render: (n, widthPx) => call<PdfRendered>({ op: 'render', doc: d.doc, page: n - 1, widthPx })
+  }
+}
+
+/**
+ * A page (from 0) of a PDF drawn on white, `widthPx` wide; undefined — it cannot be drawn. The file is opened for
+ * this alone and closed after: it does not push the PDFs kept open for drawings out (a page being read from one
+ * would fail).
+ */
+export async function renderPdfPage(data: ArrayBuffer, page: number, widthPx: number): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | undefined> {
+  const copy = data.slice(0)
+  const d = await call<PdfOpened>({ op: 'open', data: copy, maxPages: 1 }, [copy])
+  try {
+    if (page < 0 || page >= d.pages) return undefined
+    return (await call<PdfRendered>({ op: 'render', doc: d.doc, page, widthPx })) ?? undefined
+  } finally {
+    void call({ op: 'close', doc: d.doc }).catch(() => undefined)
   }
 }

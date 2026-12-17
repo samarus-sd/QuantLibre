@@ -20,7 +20,7 @@
  * 9 — check statuses of measurements (`Project.statuses`, `MeasureLine.status`); the totals of a drawing before
  *     each of its revisions (`Revision.before`); a measurement flagged by a new revision of an external reference
  *     (`reviewReason: 'xref'`), a page of a PDF that was not compared (`'notCompared'`); how a revision was compared (`Revision.summary.method`);
- *     a measurement left out of the totals by the user (`MeasureLine.excluded`).
+ *     a measurement left out of the totals by the user (`MeasureLine.excluded`); print templates (`Project.printTemplates`).
  */
 export const SCHEMA_VERSION = 9
 
@@ -446,6 +446,90 @@ export interface BoqTemplate {
   links: BoqLink[]
 }
 
+/** Fields of print template texts, written `{name}`: each printed sheet puts its own value in. */
+export const PRINT_FIELDS = ['project', 'drawing', 'file', 'sheet', 'revision', 'scale', 'date', 'page', 'pages', 'paper'] as const
+export type PrintField = (typeof PRINT_FIELDS)[number]
+
+/** Paper sizes of print templates (millimetres in `core/printLayout.ts`). */
+export const PRINT_PAPERS = ['A4', 'A3', 'A2', 'A1', 'A0', 'Letter', 'Tabloid'] as const
+export type PrintPaper = (typeof PRINT_PAPERS)[number]
+
+/** A cell of the title block: a caption and a value, both texts with fields. */
+export interface PrintCell {
+  label: string
+  value: string
+  /** Share of the title block width (1 — the same as a cell without it). */
+  width?: number
+}
+
+/** A file of a print template (a logo, a blank), kept in this browser by its SHA-256 like a drawing. */
+export interface PrintFile {
+  fileId: string
+  name: string
+  size: number
+}
+
+/** A rectangle on paper, millimetres from the page's top left corner. */
+export interface PaperRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** A text written on a blank: from its corner (top left, top centre or top right by `align`), mm. */
+export interface BlankText {
+  x: number
+  y: number
+  /** Height of the letters, pt. */
+  size: number
+  text: string
+  align?: 'left' | 'center' | 'right'
+  bold?: boolean
+}
+
+/**
+ * A blank: a page of the company's own PDF (frame and title block) printed under the sheet. The drawing goes
+ * into its window, the legend into its legend box, and its texts are written where they were placed.
+ */
+export interface PrintBlank extends PrintFile {
+  /** Page of the PDF, from 0. */
+  page: number
+  /** Size of that page, mm: the paper of the print. */
+  widthMm: number
+  heightMm: number
+  drawing: PaperRect
+  /** Where the legend goes; absent — no legend. */
+  legend?: PaperRect
+  texts: BlankText[]
+}
+
+/**
+ * How a sheet is laid out on paper when printed: paper, margins, where the legend goes, the title block,
+ * header and footer — or a blank of the company's own.
+ */
+export interface PrintTemplate {
+  id: string
+  name: string
+  paper: PrintPaper
+  landscape: boolean
+  /** Margin around the page, mm. */
+  margin: number
+  legend: 'bottom' | 'right' | 'none'
+  /** Title block cells, left to right; none — no title block. */
+  cells: PrintCell[]
+  /** Height of the title block, mm. */
+  titleHeight: number
+  /** A picture at the left of the title block (PNG or JPEG). */
+  logo?: PrintFile
+  /** One line over the drawing and one under the title block; texts with fields. */
+  header?: string
+  footer?: string
+  /** A blank of the company's own: its page is the paper, the settings above apart from the name are not used. */
+  blank?: PrintBlank
+  createdAt: string
+}
+
 export interface BoqLink {
   row: number
   rowId?: string
@@ -512,6 +596,8 @@ export interface Project {
   currency?: string
   /** Cost plans from Excel linked to the project. */
   boqs?: BoqTemplate[]
+  /** Print templates of the project, in order. */
+  printTemplates?: PrintTemplate[]
   history: HistoryEntry[]
 }
 

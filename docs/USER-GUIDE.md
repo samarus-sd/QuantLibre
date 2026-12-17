@@ -88,9 +88,10 @@ The ribbon fits the width of the window. When a tab does not fit, small buttons 
 
 Use **Add** (Home or Drawings tab), or drag DWG/DXF files into the window (PDF files and pictures too, see [PDF files and pictures](#pdf-files-and-pictures)). A dialog lists the files:
 
-- **Add this file** – tick the files you want.
+- **Add to folder** – the target folder in the drawings tree.
+- The tick of each row adds that file; the tick in the header selects all of them (a dash when only some are).
 - **Short name** – the name shown in the tree and tables (default: the file name). The file name stays visible in **Details**.
-- **Folder** – the target folder in the drawings tree.
+- A file already in the project is shown but not added; a file of a project drawing missing in this browser is attached to it. The line by the buttons says how many files will be added and attached.
 - **Add as** – when the file has the same name as an existing drawing but different content, choose "New revision of …" or "A separate drawing" (see [Revisions](#10-revisions)).
 
 The file is copied into the browser, keyed by a SHA-256 hash of its content.
@@ -107,7 +108,7 @@ The drawings tree supports folders and sub-folders. A name like `A\B` creates su
 - use "New folder", "New sub-folder", "Rename", "Delete folder", "Expand all" and "Collapse all";
 - navigate by keyboard (arrows, Enter, F2, Delete).
 
-Deleting a folder deletes nothing: its content moves one level up. New drawings go into the selected folder. Removing a drawing from the project asks for confirmation and mentions how many measurements go with it; the status bar then offers "Undo".
+Deleting a folder deletes nothing: its content moves one level up. New drawings go into the selected folder. Removing a drawing from the project asks for confirmation and mentions how many measurements go with it; the status bar then offers "Undo". Every deletion (project, drawing, group, folder, measurements) asks first; the focus is on **Cancel**, so Enter does not delete by accident. The **Projects** list stays open after you delete a project; deleting a project cannot be undone.
 
 ### Duplicates
 
@@ -119,7 +120,7 @@ Deleting a folder deletes nothing: its content moves one level up. New drawings 
 A project brought from another computer (for example from a `.quantlibre.json` file) has measurements but not the drawing files. A banner then says the drawings are not in this browser.
 
 1. Press **Find in folder…** and select the folder that holds the drawings (a flash drive, for example). Files are matched by name, including sub-folders, and verified by content.
-2. If a file has the right name but different content, you are asked whether to use it anyway as a new version. Measurements are kept; they need to be checked (see [Revisions](#10-revisions)).
+2. If a file has the right name but different content, the **Other versions found** window lists each such drawing with the file found and its size; tick the ones to use as a new version and press **Attach**. Measurements are kept; they need to be checked (see [Revisions](#10-revisions)). Drawings not found in the folder are listed in the same window.
 3. Alternatively use **Add files…**, or simply drag the files into the window: they attach to the project drawings by content.
 
 This works in all browsers. A project package (`.quantlibre`) avoids the step altogether when it includes the drawings.
@@ -129,7 +130,7 @@ This works in all browsers. A project package (`.quantlibre`) avoids the step al
 A drawing may reference other drawings (xrefs).
 
 - When a drawing is opened, QuantLibre looks for the unloaded external references and searches for their files among the files kept in the browser: by the reference name (usually the file name without extension), or else by the file name in the path the drawing saved for it.
-- Found references are loaded into the drawing: their geometry is copied into the host drawing, and their layers, blocks and text styles get names of the form `xref|name`, so their texts keep the xref's own fonts. They are therefore visible on sheets and in the model, and measuring by object, snap and "All such blocks" work on them too.
+- Found references are loaded into the drawing: their geometry is copied into the host drawing, and their layers, blocks and text styles get names of the form `xref|name`, so their texts keep the xref's own fonts. They are therefore visible on sheets and in the model, and measuring by object, snap and "All block instances" work on them too.
 - If files are missing, a banner lists them with **Add files…** and **Choose folder…** (sub-folders up to three levels are searched). Added files are stored in the project, tagged "xref", in an "xref" sub-folder of the drawing's folder, and are loaded automatically next time.
 - A reference **unloaded** in the drawing (Unload in AutoCAD) is not loaded and not asked for, as AutoCAD does not show it either: the status bar names it after opening ("Unloaded in this drawing, not shown: …").
 - The files of a drawing's references are read while the drawing itself opens, and a reference file read once stays ready for the session: the other sheets of a set that use it open faster.
@@ -143,7 +144,7 @@ Click a drawing in the tree. A progress panel shows the stages (reading the file
 
 Besides DWG and DXF, a drawing can be a **PDF** file or a **picture** (PNG, JPEG): add them like any drawing.
 
-- **PDF.** Each page is a sheet of the drawing, named "Page 1", "Page 2", … with the page label of the file when it has one ("Page 3 (A-101)"). Like the layout names of a DWG, these names come from the file and are the same in every interface language, so measurements, checks and exports always name the sheet the same way. Opening a page turns its vector content into drawing objects: lines, polylines, arcs, circles and curves, texts, filled areas (with their gradients and transparency), pictures (their transparent parts stay transparent; a picture over 50 million pixels is left out), and a content repeated on the page (a symbol drawn the same way many times) into blocks. Only what the page shows is kept: content cut off by a clipping frame is cut there too. A dashed line that the PDF draws dash by dash becomes one dashed line. Text stays text, also when the PDF does not say which characters its font draws. Text in Helvetica, a standard PDF font that the file does not include, is drawn with Arial (same widths) and is not reported as a missing font; other fonts the file does not include are listed as missing in **Fonts**, where you choose their replacement. The layers of the PDF become layers, with their names, their tree and their visibility as the file opens them; comments and other markups of the page go on a layer of their own, `PDF_MARKUPS`. Measuring by object, snap, "All such blocks" and "Room by click" therefore work on a vector PDF as on a DWG. Only the page shown is converted; switching to another page converts that one ("Preparing the page…"). Each page keeps its own view and rotation, and layers you switch off stay off on the other pages. If a page cannot be shown, a message says so and the page shown before stays; click the page again to retry. At most 500 pages of a file are offered as sheets — a message says how many are left out. A PDF protected by a password cannot be opened: save a copy without the password. A scanned page is a picture inside the PDF: it is shown, and you measure on it by points.
+- **PDF.** Each page is a sheet of the drawing, named "Page 1", "Page 2", … with the page label of the file when it has one ("Page 3 (A-101)"); on screen the word "Page" is in the interface language ("Pág. 3 (A-101)", "Стр. 3 (A-101)"), and a picture's sheet reads "Picture" the same way. Opening a page turns its vector content into drawing objects: lines, polylines, arcs, circles and curves, texts, filled areas (with their gradients and transparency), pictures (their transparent parts stay transparent; a picture over 50 million pixels is left out), and a content repeated on the page (a symbol drawn the same way many times) into blocks. Only what the page shows is kept: content cut off by a clipping frame is cut there too. A dashed line that the PDF draws dash by dash becomes one dashed line. Text stays text, also when the PDF does not say which characters its font draws. Text in Helvetica, a standard PDF font that the file does not include, is drawn with Arial (same widths) and is not reported as a missing font; other fonts the file does not include are listed as missing in **Fonts**, where you choose their replacement. The layers of the PDF become layers, with their names, their tree and their visibility as the file opens them; comments and other markups of the page go on a layer of their own, `PDF_MARKUPS`. Measuring by object, snap, "All block instances" and "Room by click" therefore work on a vector PDF as on a DWG. Only the page shown is converted; switching to another page converts that one ("Preparing the page…"). Each page keeps its own view and rotation, and layers you switch off stay off on the other pages. If a page cannot be shown, a message says so and the page shown before stays; click the page again to retry. At most 500 pages of a file are offered as sheets — a message says how many are left out. A PDF protected by a password cannot be opened: save a copy without the password. A scanned page is a picture inside the PDF: it is shown, and you measure on it by points.
 - **Picture.** A PNG or JPEG is one sheet with the picture on it. There are no objects: measure by points. A photo is shown upright as the camera recorded it. Pictures of more than 150 million pixels (an A0 scan at 300 dpi is about 140 million) are not opened: scale them down first.
 - **Scale.** A PDF page is in millimetres of the paper (1 point = 0.3528 mm); a picture is sized by the resolution its file states (96 dpi if it states none). When the PDF states the scale of its views (many CAD programs write it for each viewport of a sheet), each of them becomes a [scale region](#scale-regions) with that scale, as the viewports of a DWG paper sheet do; a scale that is a hair off a whole ratio (1:19.99) is taken as that ratio. These scales come from the file and are *not checked*. Anywhere else on the page, and on a picture, calibrate the sheet (see [Calibration](#calibration)) — on a plan at 1:100, a known dimension of 5 m — before measuring.
 - **Revisions** of a PDF or a picture are added as for a DWG, but they are not compared: every measurement of the drawing is marked to check (see [Revisions](#10-revisions)). A new revision must be a file of the same kind.
@@ -181,7 +182,7 @@ Open the layers panel with **L** (or View → Layers). It lists the layers with 
 ### Monochrome and working area
 
 - **Monochrome** (View tab, group *Display*) draws the drawing in grey: coloured measurements stand out. Your choice is kept in this browser.
-- **Working area** (View tab): drag a frame. Measuring, snapping, pasting and "Room" stay inside it, measurements outside it are not drawn, and the rest of the sheet is shaded; "All such blocks" counts only the inserts whose insertion point is inside it — each copy of an array and each nested insert by its own point (the status bar says so). Calibration, the scale check, scale regions and base points may be picked outside it, for example on a scale bar in the title block. **Whole sheet** removes it. The working area belongs to its sheet and to this session.
+- **Working area** (View tab): drag a frame. Measuring, snapping, pasting and "Room" stay inside it, measurements outside it are not drawn, and the rest of the sheet is shaded; "All block instances" counts only the inserts whose insertion point is inside it — each copy of an array and each nested insert by its own point (the status bar says so). Calibration, the scale check, scale regions and base points may be picked outside it, for example on a scale bar in the title block. **Whole sheet** removes it. The working area belongs to its sheet and to this session.
 
 ### Saved views
 
@@ -189,17 +190,17 @@ A view remembers the part of the sheet shown and the layers switched off, under 
 
 - **Save view** (View tab) stores the current view.
 - **Views** shows the saved views of this sheet and of other sheets; choosing one shows it.
-- **Manage views…** lets you show, rename and delete views.
+- **Manage views…** lists the saved views with their drawing and how many layers they switch off; **Show** shows one, and its **⋯** menu renames or deletes it (deleting asks first).
 
 ### Fonts panel
 
-**Fonts** (Drawings tab, also a status bar indicator) shows the fonts used by the open drawing: type, number of texts, status and what each is drawn with.
+**Fonts** (Drawings tab, also a status bar indicator) shows the fonts used by the open drawing (type, number of texts, status and the font actually used), the replacements, and where fonts come from.
 
-- **Where fonts come from.** Choose "Font repository" (an open public repository, or your own font server) or "Only fonts in this browser" (no downloads). A change applies after reloading the page.
-- Missing fonts are drawn with a replacement. You can choose a replacement per font, set the default replacement for missing TrueType and SHX fonts, or add your own font files with **Add font files…**, **Load file…** or **Find in folder…** (`.shx`, `.ttf`, `.otf`, `.woff`).
+- **Font source.** Choose "Font repository" (an open public repository, or your own font server; only fonts are downloaded, drawings are never sent) or "Only fonts in this browser" (no downloads). A change applies after reloading the page.
+- Missing fonts are drawn with a replacement. You can choose a replacement per font, set the default replacement for missing TrueType and SHX fonts (**Default TrueType**, **Default SHX**), or add your own font files with **Add font files…**, **Load file…** or **Find in folder…** (`.shx`, `.ttf`, `.otf`, `.woff`).
 - Added fonts stay in this browser. Add only fonts you are licensed to use.
 - While fonts are missing, the notification bell on the drawing holds one message listing them with their replacements.
-- **Replacement table.** Every replacement you choose is kept in the replacement table of this browser and used for all drawings. The table lists the entries (remove one with ×); **Import table…** adds the lines of a file and **Export table…** saves yours. The file has one line per font, `font;replacement` (for example `romans__.ttf;romans.shx`); folders, extensions and letter case do not matter, lines starting with `#` are comments. This is the format of CAD font mapping files, so an `acad.fmp` can be imported as it is. A replacement that is not available is marked, and the default replacement is used instead.
+- **Replacement table.** Every replacement you choose is kept in the replacement table of this browser and used for all drawings. The table lists the entries (remove one with ×); **Import…** (row *Replacement table*) adds the lines of a file and **Export…** saves yours. The file has one line per font, `font;replacement` (for example `romans__.ttf;romans.shx`); folders, extensions and letter case do not matter, lines starting with `#` are comments. This is the format of CAD font mapping files, so an `acad.fmp` can be imported as it is. A replacement that is not available is marked, and the default replacement is used instead.
 - Fonts installed in Windows cannot be picked from `C:\Windows\Fonts` in the browser's file dialog (it is a system folder). Copy the font files to an ordinary folder first, then use **Load file…**.
 - Texts drawn with a replacement may have different sizes and widths than the original.
 
@@ -235,13 +236,13 @@ A group can have a **height** and a length group a **width** (metres). They give
 | Count | length (count × height: columns, risers) | — |
 | Volume | the depth of every measurement | — |
 
-An area or a volume always shows its **perimeter** (cut-outs included) and a volume its **base area**. A measurement can have its own height or width (Details, or **Height / width…** in Measure tab → **More** and the row's menu); empty means the group's. Multipliers apply to derived quantities as they do to the quantity. The group total in the tree lists the derived totals in its tooltip; Details of a group without a selected measurement lists them too.
+An area or a volume always shows its **perimeter** (cut-outs included) and a volume its **base area**. A measurement can have its own height or width (Details, or **Height / width…** in Measure tab → **More** and the row's menu); empty means the group's (shown greyed in the window). Multipliers apply to derived quantities as they do to the quantity. The group total in the tree lists the derived totals in its tooltip; Details of a group without a selected measurement lists them too.
 
 ### Copying a group and templates
 
 - **Copy group…** (group menu, Measure tab → **More**) makes a copy of a group — name with "(copy)", colour, marker, height and width — with or without its measurements. Copied measurements keep what makes their quantity (points, multiplier, height, zones, note, *Not in totals*) but are new work: they start with the first approval status, without the revision review, and their author is you.
-- **Templates…** (Project tab, or Measure tab → **More**) keeps standard groups (with their folders, colours, markers, heights) and zone lists in this browser for all its projects. **Save** makes one of the current project; **Apply** adds to the project only what it does not have yet (groups by folder, name and kind; zone lists and zones by name) as one undo step. A template marked **New projects** is applied to every new project. Templates can be exported and imported as files to share them.
-- **Groups from CSV…** adds groups listed in a CSV file. A header row names the columns — name, kind, folder, colour, height, width, in English, Spanish or Russian — or, without a header, they come in that order. The kind can be a word (`area`, `площадь`…) or a unit (`m²`, `m`, `pcs`, `m3`); a folder is a path `Finishes\Floors`. The window shows what was read and which rows were not; groups the project already has stay as they are.
+- **Templates…** (Project tab, or Measure tab → **More**) keeps standard groups (with their folders, colours, markers, heights) and zone lists in this browser for all its projects. **Save project as template** makes one of the current project (choose whether it includes the groups, the zone lists or both); **Apply to project** adds to the project only what it does not have yet (groups by folder, name and kind; zone lists and zones by name) as one undo step. The **⋯** menu of a template has **Apply to new projects** (it is then applied to every new project), **Export to file** and **Delete template** (asks first). **Import templates…** and **Export all** at the bottom of the window move templates between browsers as files; **Groups from CSV…** is there too.
+- **Groups from CSV…** adds groups listed in a CSV file. A header row names the columns — name, kind, folder, colour, height, width, in English, Spanish or Russian — or, without a header, they come in that order. The kind can be a word (`area`, `площадь`…) or a unit (`m²`, `m`, `pcs`, `m3`); a folder is a path `Finishes\Floors`. The window lists every group read, with its folder, kind, height and width, marks those the project already has, and lists the rows that could not be read; only new groups are added, the others stay as they are.
 
 ### Colours
 
@@ -251,7 +252,7 @@ Pick one of the named colours (Blue, Red, Green, Purple, Orange, Teal, Mustard, 
 
 Point at a measurement on the drawing to see a callout on a short green leader: the group with its folders, the value, the perimeter of an area, the zones, the note and the review status. Only highlighted measurements answer: when a group or a folder is selected, the dimmed ones do not. Markers and lines win over the inside of an area, and of nested areas the smallest one is shown.
 
-A count by object (and "All such blocks") is shown as the counted objects themselves: a door block is drawn in the group colour line by line (an array insert with all its copies), and pointing anywhere on it shows its callout. This works on paper sheets too, for objects counted through a viewport. A marker is drawn only where there is no object to show: counts by points, objects no longer found on the sheet, and "all such blocks" counted through a viewport before 3 December 2026 (count again to get the objects) keep their markers.
+A count by object (and "All block instances") is shown as the counted objects themselves: a door block is drawn in the group colour line by line (an array insert with all its copies), and pointing anywhere on it shows its callout. This works on paper sheets too, for objects counted through a viewport. A marker is drawn only where there is no object to show: counts by points, objects no longer found on the sheet, and "all such blocks" counted through a viewport before 3 December 2026 (count again to get the objects) keep their markers.
 
 Callouts appear only under the cursor (a few pixels around a line or marker are enough). The measurement under the cursor gets a white outline and a stronger glow. Callouts are hidden while a measuring tool is active and while points are dragged.
 
@@ -273,7 +274,7 @@ Use Ctrl and Shift in the trees to select several groups, folders or drawings, t
 
 ### Moving measurements
 
-Select measurements in the table and use **Move to group…**, or drag them onto a group in the tree. Only measurements of the same kind can go to a group; the others stay where they were and the status bar says so.
+Select measurements in the table and use **Move to group…** (the window lists the groups of the same kind under their folders), or drag them onto a group in the tree. Only measurements of the same kind can go to a group; the others stay where they were and the status bar says so.
 
 ---
 
@@ -304,9 +305,9 @@ Click a line, polyline (with arcs), arc, circle, hatch or dimension. This works 
 - **Count by object:** click a block or an object for +1 pcs. Clicking the same object again does not count it twice. **Tab** / **Shift+Tab** changes the nesting level of the block.
 - **Count by points:** each click is +1 pcs without any object.
 
-### All such blocks
+### All block instances
 
-**All such blocks** (Measure tab): click a block and QuantLibre counts every insert of it on the sheet, including nested inserts (multiplied through levels), arrays, and, on a layout, inserts in the model seen through viewports. A new count group named after the block is created and the found inserts are outlined.
+**All block instances** (Measure tab): click a block and QuantLibre counts every insert of it on the sheet, including nested inserts (multiplied through levels), arrays, and, on a layout, inserts in the model seen through viewports. A new count group named after the block is created and the found inserts are outlined.
 
 - Inserts on layers that are switched off (or frozen) do not count, nor the ones inside a block whose insert is on such a layer; the status bar says how many were left out. Switch layers off first to exclude, for example, a demolition layer.
 - A **dynamic block** counts with all its states: its anonymous blocks (`*U…`) belong to it, and the group is named after the dynamic block. A count made by an earlier version into a group named after one state (`*U…`) is replaced when you count the block again on that sheet, and that group takes the block's name. **Same state only** (next to the button) counts only the inserts in the state of the one you click.
@@ -340,7 +341,7 @@ When areas on other sheets are selected too (in the table, with the drawing filt
 
 ### Overlapping areas
 
-Two areas of one group lying over each other count the same floor twice. When a new area (or a pasted or found room) overlaps another of its group, the status bar says by how much, with **Show**. **Check overlaps** (Measure tab) lists every overlap of the groups shown in the table (of all groups when none is shown) and hatches them red on the drawing until you switch it off; **Show** in the list opens the sheet with the pair selected.
+Two areas of one group lying over each other count the same floor twice. When a new area (or a pasted or found room) overlaps another of its group, the status bar says by how much, with **Show**. **Check overlaps** (Measure tab) lists every overlap of the groups shown in the table (of all groups when none is shown), with the number of pairs, their total area and the rows of each pair, and hatches them red on the drawing until you switch it off; **Show** in the list opens the sheet with the pair selected.
 
 ### Tape measure
 
@@ -358,8 +359,8 @@ Object snap is toggled with **F3** (group **Snap** on the Measure tab). Modes: E
 Points picked on a sheet are measured in the sheet's drawing units, so the sheet needs a scale in metres per drawing unit.
 
 - By default the scale comes from the drawing's insertion units (INSUNITS), shown in **Details** as the source.
-- **Calibrate:** pick two points of known distance and enter the distance in metres. All measurements of the sheet are recalculated. When both points lie in one scale region (see below), that region is calibrated instead of the sheet.
-- **Scale:** type metres per drawing unit directly (for millimetre drawings, 0.001).
+- **Calibrate:** pick two points of known distance; the window shows the scale and the distance by it, enter the real distance in metres. All measurements of the sheet are recalculated. When both points lie in one scale region (see below), that region is calibrated instead of the sheet.
+- **Scale:** the window shows the drawing units of the file; type how many metres one unit is (millimetres 0.001, centimetres 0.01, metres 1).
 
 ### Scale control
 
@@ -371,9 +372,9 @@ A wrong scale makes every value of the sheet wrong, so QuantLibre shows how far 
 
 On a paper sheet whose viewports are scale regions, the sheet's own scale only counts when something is measured by it (outside the viewports).
 
-**Check scale** (Drawings tab, group *Sheet scale*; also a button on each row of the **Scale regions** window): pick two points of a distance you know — a dimension, a grid spacing — and enter it in metres. If the scale measures it within 0.5 %, the scale (of the region both points lie in, otherwise of the sheet) is marked as checked; the mark holds while that scale stays the same. Otherwise QuantLibre shows the difference and offers to calibrate by the same two points.
+**Check scale** (Drawings tab, group *Sheet scale*; also a button on each row of the **Scale regions** window): pick two points of a distance you know — a dimension, a grid spacing — and enter it in metres. If the scale measures it within 0.5 %, the scale (of the region both points lie in, otherwise of the sheet) is marked as checked; the mark holds while that scale stays the same. Otherwise a window lists the distance by the scale, the real one, the difference and the new scale, and offers to calibrate by the same two points (**Calibrate**) or keep the scale.
 
-**Changing a scale after measuring.** Calibrating, entering a scale, making, rescaling or deleting a scale region, and **From viewports** first show what the change does when it changes measured values: the group totals and every measurement, was → now, with the scale before and after. Nothing changes until you confirm; values are computed again from the measured points, which stay where they are, and the change can be undone. A measurement keeps the scale it was measured with: when it was recalculated since, **Details → Measured at** shows both scales (for example "1:100; recalculated for 1:50").
+**Changing a scale after measuring.** Calibrating, entering a scale, making, rescaling or deleting a scale region, and **From viewports** first show what the change does when it changes measured values: the scale before and after, the group totals and every measurement, was → now, with the change in per cent (the scale of each measurement is listed only when they differ). Nothing changes until you confirm; values are computed again from the measured points, which stay where they are, and the change can be undone. A measurement keeps the scale it was measured with: when it was recalculated since, **Details → Measured at** shows both scales (for example "1:100; recalculated for 1:50").
 
 ### Scale regions
 
@@ -395,7 +396,7 @@ Some quantities cannot be measured on the drawing: a detail that is not to scale
 
 1. Click where the value belongs on the sheet — a tag with the value is drawn there — or press **Enter** to type it without a place.
 2. Type the value or its dimensions in the units of the group (m, m², pieces): `12.5`, `3.2 × 4.5`, `3 × 4 + 2 × 1.5`, `2.1 + 3.6 + 1.7`. Numbers take a point or a comma as the decimal separator; `+ − × ÷` (also `* x /`) and brackets are allowed. The window shows the value as you type and does not accept an input that gives none; a count must come out whole.
-3. Optionally add a note saying where the value comes from, and press **OK**. The tool asks for the next value until you press **Esc**.
+3. Optionally add a note saying where the value comes from, and press **Add** (**Save** when editing). The window also names the group and the sheet, and whether the value is placed on the drawing. The tool asks for the next value until you press **Esc**.
 
 A manual value is marked as manual everywhere: the *Manual* badge in the table (its input in the tooltip of the value), the tag ✎ on the drawing and its callout (with the input), a ✎ next to the group total in the groups tree, "manual N: value" in the table total, and in CSV the *Input* column and an "of which manual" row under each group total. It does not depend on any scale: calibrating the sheet never changes it. To change it, use **Edit value…** in Details or in the row's menu (one undo step). After a new revision of the drawing a manual value waits for acceptance like any other measurement.
 
@@ -454,19 +455,19 @@ The value is recalculated at once. A measurement made by object becomes a measur
 
 ## 8. Measurements table and totals
 
-The bottom panel shows the measurements of the active group (or of the selected folder). Columns include Drawing, Sheet, Method, Zones, **Exact**, **Up** and Note.
+The bottom panel shows the measurements of the active group (or of the selected folder). Columns include Drawing, Sheet, Method, Zones, **Exact**, **Rounded up** and Note.
 
-- **Exact** is the stored value with no rounding. **Up** is the value rounded up — to a whole number by default; **Settings** (Project tab, File menu) can round up to 0.01 instead, or not at all (then the column is left out). Rounding is a setting of the project and only happens for display and export.
+- **Exact** is the stored value with no rounding. **Rounded up** is the value rounded up — to a whole number by default; **Settings** (Project tab, File menu) can round up to 0.01 instead, or not at all (then the column is left out). Rounding is a setting of the project and only happens for display and export.
 - **Exact** is the quantity: when a shown measurement has a multiplier, the table adds a *Measured* column (the value measured) and a *×* column (the multiplier, with its parts in the tooltip). See [Multipliers](#multipliers).
 - A single click selects a measurement and shows it on the drawing: on another sheet it opens and zooms to it, on this sheet the view moves to it when it is off screen. A double click zooms to it. Ctrl and Shift select several; **Delete** removes the selection (after confirmation, with undo).
 - **The other way round**: a click on a measurement on the drawing selects it and the table scrolls to its row (switching to its group when the table shows another group); Ctrl+click adds or removes it; a click on nothing clears the selection. When the filters of the table hide it, the status bar says so and offers "Clear filters".
 - **Filter by drawing**: the *Drawing* chip above the table shows all measurements, those of the open drawing or of the open sheet (they follow what is on screen), or of a chosen drawing and one of its sheets. It applies to the table and to the totals of the Zones tab. The ✕ next to the chips clears the drawing and zone filters.
-- **Go to measurement…** (Ctrl+G): type a measurement ID as in the CSV export or the *Line ID* column of the Excel report, or its first characters. Its drawing and sheet open, the view zooms to it and the table shows its row. Several IDs at once — for example a column of IDs copied from Excel and pasted into the box — select all those measurements; the drawing and sheet of the first one open, and the status bar says how many were found, how many are on other sheets and which IDs are not in the project (several IDs are matched whole, not by their first characters).
+- **Go to measurement…** (Ctrl+G): type a measurement ID as in the CSV export or the *Measurement ID* column of the Excel report, or its first characters. Its drawing and sheet open, the view zooms to it and the table shows its row. Several IDs at once — for example a column of IDs copied from Excel and pasted into the box — select all those measurements; the drawing and sheet of the first one open, and the status bar says how many were found, how many are on other sheets and which IDs are not in the project (several IDs are matched whole, not by their first characters).
 - **Details** shows the selected measurement: sheet and scale (and where the scale came from), method, measured value and multiplier (when there is one), exact and rounded values, value in drawing units, points, when it was created and by whom, when it was last changed and by whom, object, layer, path, zones and note. You can edit the zones and the note. With several measurements selected, their zones can be changed together.
 - The totals show the sum per group. When a folder mixes units, only a count of measurements is shown here; the folder row in the groups tree shows a total per unit.
 - **Manual values** are marked *Manual* in the Method column and in italics in Exact; the total line says how much of it was typed by hand ("manual N: value"), and Details shows the input and whether the value is placed on the drawing (see [Manual values](#manual-values)).
 - **Measurements not accepted after a revision are excluded from totals.** The table shows "not accepted N: value" next to the total so you can see what is held back (see [Revisions](#10-revisions)).
-- **Not in totals**: to leave a measurement out of the quantities without deleting it (an option, an alternative, a part still under discussion), choose **Not in totals** in its context menu, or clear **In totals** in Details; several selected measurements change together, with one undo step. Such a measurement stays in the table — greyed out, its quantity struck through and marked Σ — and on the drawing, drawn faint. It counts nowhere: not in the group totals, the zones, the workbook, the reports or releases. The total line of the table says "not in totals N: value". The CSV and the Excel *Measurements* report mark it in the *Status* column, *Quantities by groups* with **Measured in detail** shows its part apart, and the Check panel lists it as a note. The same command or the box counts it again. A measurement whose approval status locks it cannot be left out or counted again until its status is changed.
+- **Not in totals**: to leave a measurement out of the quantities without deleting it (an option, an alternative, a part still under discussion), choose **Not in totals** in its context menu, or clear **In totals** in Details; several selected measurements change together, with one undo step. Such a measurement stays in the table — greyed out, its quantity struck through and marked Σ — and on the drawing, drawn faint. It counts nowhere: not in the group totals, the zones, the workbook, the reports or releases. The total line of the table says "not in totals N: value". The CSV and the Excel *Measurements* report mark it in the *Status* column, *Quantities by group* with **Measurement details** shows its part apart, and the Check panel lists it as a note. The same command or the box counts it again. A measurement whose approval status locks it cannot be left out or counted again until its status is changed.
 
 ---
 
@@ -477,7 +478,7 @@ Zones classify measurements, for example by floor and room, so you can total the
 ### Categories and zones
 
 - By default there are two categories, "Floor" and "Room". Add your own with **+ Category** in the Zones tab, and add zones with **New zone** (also in the zone menu of the measuring bar).
-- Rename and delete categories and zones from their action menus (the ☰ button or a right click). Deleting a zone offers to move its measurements to another zone or leave them without a zone.
+- Rename and delete categories and zones from their action menus (the ☰ button or a right click). Deleting a zone says how many measurements are in it and offers to leave them without a zone or move them to another zone of the category.
 
 ### Current zone
 
@@ -524,7 +525,7 @@ Either:
 - **Add** a file with the same name as an existing drawing and different content, and in the dialog choose "New revision of …"; or
 - open the **Revisions** tab and press **New revision…**.
 
-Enter a revision label (A, B, C…) and an optional note, and choose whether to compare with the previous revision. The same file (same SHA-256) is never a new revision.
+The window names the file; enter a revision label (A, B, C…) and an optional note, and choose whether to compare with the current revision (the measurements touched by the changes are marked for checking). The same file (same SHA-256) is never a new revision.
 
 After a replacement, **all measurements of the drawing must be accepted again**. Until then they are **not included in totals**. A message tells you whether objects changed and how many measurements they affected.
 
@@ -567,23 +568,23 @@ To correct an affected measurement, drag its points to the new position (see [Ed
 
 **Overlay previous** (DWG and DXF) draws the previous revision over the current one in colour: unchanged objects grey, added green, changed orange, and on the model sheet the previous revision's deleted objects and old versions of changed ones red. Changes inside blocks are framed rather than coloured (colouring a block would colour all of it). Paper sheets get the colours of the current revision only. Monochrome display pauses while the overlay is on. Press the button again, or open another drawing, to turn it off.
 
-### Totals A → B
+### Compare totals
 
-**Totals A → B** (Revisions tab, also in the Releases and Revisions lists) puts the group totals of two moments side by side with the change of each group, in units and per cent. A moment is the project now, a release, or a revision of a drawing — an earlier revision as its measurements stood just before the next revision was added, the current one as they stand now. It opens on the previous and current revision of the drawing on screen, or on the last release and now. Quantities not accepted after a revision are not in the totals; they are marked with an asterisk and shown in the tooltip. **Save as Excel** writes the table to a workbook.
+**Compare totals** (Revisions tab → **Release**, also **Compare** next to each release and in the Revisions list) puts the group totals of two moments side by side with the change of each group, in units and per cent; a group that did not change shows a dash. A moment is the project now, a release, or a revision of a drawing — an earlier revision as its measurements stood just before the next revision was added, the current one as they stand now. It opens on the previous and current revision of the drawing on screen, or on the last release and now. Quantities not accepted after a revision are not in the totals; they are marked with an asterisk and shown in the tooltip. **Save as Excel** writes the table to a workbook.
 
 ### Approval status
 
 Besides the review after a revision, each measurement has an **approval status** of your own: **Draft**, **Checked** and **Approved** by default. Set it with **Approval status** (Revisions tab), in the measurement's context menu or in the details panel; the table gets an Approval column and a filter as soon as a status other than the first is used, and the CSV and Excel exports include it.
 
-A status can **freeze** measurements (Approved does by default): a frozen measurement cannot be moved, re-measured, regrouped or deleted until its status is changed, but its note can still be edited. Its quantity is frozen too: a change of the scale of its sheet (calibration, scale regions, scale from viewports), of the height of its volume group or of a multiplier of its drawing or sheet is refused while it would change a frozen quantity — change the status of those measurements first. **Approval statuses…** lets you rename, recolour, reorder, add (up to 20) and remove statuses; the first status is the default and never freezes, and the measurements of a removed status return to it. Reordering keeps every measurement in the status it has. A new revision that marks a measurement for checking or acceptance puts its approval status back to the first one.
+A status can **lock** measurements (Approved does by default): a locked measurement cannot be moved, re-measured, regrouped or deleted until its status is changed, but its note can still be edited. Its quantity is locked too: a change of the scale of its sheet (calibration, scale regions, scale from viewports), of the height of its volume group or of a multiplier of its drawing or sheet is refused while it would change a locked quantity — change the status of those measurements first. **Approval statuses…** shows the statuses as a table (colour, name, whether it locks, how many measurements have it) where you rename, recolour, reorder (arrows), add (up to 20) and remove statuses (the row's **⋯** menu), then **Save**; the first status is the default and never locks, and the measurements of a removed status return to it. Reordering keeps every measurement in the status it has. A new revision that marks a measurement for checking or acceptance puts its approval status back to the first one.
 
 ### Viewing an earlier revision
 
-**Revisions…** lists the revisions with dates, notes and a summary of what changed. Choose one to view it. It is read-only, the measurements appear where they were, and a banner says so. **Back to current** returns to the latest revision at the same position of the view.
+**Revisions…** lists the revisions with dates, notes and a summary of what changed; the current one is marked **Current**. **View** opens an earlier one. **New revision…** and, with two revisions or more, **Compare totals** are at the bottom of the window. It is read-only, the measurements appear where they were, and a banner says so. **Back to current** returns to the latest revision at the same position of the view.
 
 ### Releases
 
-**Releases…** (Revisions tab) marks a moment of the project, for example a tender issue or a cost plan, with a name and a note, and **keeps the group totals at that moment**. Drawings and measurements are not copied. The list shows earlier releases and any measurements not accepted at the time. Use **Make release** to add one and **Delete release** to remove one.
+**Releases…** (Revisions tab) marks a moment of the project, for example a tender issue or a cost plan, with a name and a note, and **keeps the group totals at that moment**. Drawings and measurements are not copied. Fill in **New release** and click **Create release**. Under **Releases**, click a release to see its totals; **Compare** opens **Compare totals** from that release to the project now, and **⋯** → **Delete release** removes it.
 
 ---
 
@@ -599,8 +600,10 @@ Every change is saved to the browser at once. Nothing needs to be saved manually
 
 **Settings** (Project tab, File menu):
 
-- **Your name** — kept in this browser and stored with every measurement you make or change (Details, CSV). There is no sign-in: anyone working in this browser works under this name.
-- **Rounded column** — of this project: up to a whole number, up to 0.01, or no rounding. Shown only while a project is open.
+- **This browser → Your name** — stored with every measurement you make or change (Details, CSV). There is no sign-in: anyone working in this browser works under this name.
+- **Project → Rounding** — up to a whole number, up to 0.01, or no rounding (then there is no rounded column). Shown only while a project is open.
+
+**Save** keeps the changes.
 
 ### Several tabs
 
@@ -616,7 +619,7 @@ A package is a single zip file with the project and, optionally, the drawing fil
 
 - **Save package** (File menu, Project tab). Choose what to include:
   - **Without drawings** – the project only; small. On another computer the drawings are found with "Find in folder…".
-  - **Current drawings** – the current revision of every drawing.
+  - **Current revisions** – the file of the current revision of every drawing (its size is shown).
   - **All revisions** – also the files of earlier revisions, so they can be viewed and compared elsewhere.
 - **Open package** (File menu, Project tab), or drag the file into the window. Every drawing is verified against its SHA-256 hash. If the same project already exists in the browser, you are asked whether to replace it (its current measurements and undo history are lost).
 
@@ -634,14 +637,41 @@ Drawings that are in the project but not in this browser are not included in a p
 
 ### Print to PDF
 
-**Print to PDF** (File menu, the Output group of the Project tab, or **Ctrl+P**) saves the sheet shown as a one-page PDF: the drawing with the measurements drawn over it. Choose:
+**Print to PDF** (File menu, the Output group of the Project tab, or **Ctrl+P**) saves sheets as a PDF: the drawing with the measurements drawn over it, one sheet per page. The dialog has these sections:
 
-- **Paper** (A4 to A0, Letter, Tabloid) and **orientation**.
-- **What to print**: what is shown now, the whole sheet (the objects on layers that are on), or where the measurements are. The drawing is fitted to the page and is never enlarged beyond its own scale.
-- **Drawing**: in colour on white, or black and white. The measurements keep their group colours either way.
-- **Labels with the values** (optionally **with group names**), as on the screen, and a **legend with totals**: each group drawn on the sheet with what it adds up to there. When the groups do not fit, the legend ends with "… and N more".
+- **Page setup**
+  - **Template**: how the page is laid out (see below). *Standard* is the built-in one. The **⋯** button next to it manages templates.
+  - **Paper size** (A4 to A0, Letter, Tabloid) and **Orientation** (*Portrait* or *Landscape*) — taken from the template; on a template with a company blank, the blank's page size.
+- **Print area**
+  - **Area**: the *current view*, the *entire sheet* (the objects on layers that are on), or the *measurement extents*.
+  - **Scale**: **Fit to paper** fits the drawing to the page (never enlarged beyond its own scale); untick it and type `100` for 1:100. At a scale the page shows the drawing around the middle of the area, cut to the drawing area. The scale is that of the viewports (scale regions) in what is printed, when they share one, otherwise that of the sheet. When what is printed has viewports at different scales, there is no one scale: the page is fitted to the paper and the status bar says so. A scale taken from the drawing units and never checked is used, with a warning: check or calibrate it for a reliable 1:N.
+- **Appearance**
+  - **Drawing colours**: *Colour* (on white) or *Monochrome*. The measurements keep their group colours either way.
+  - **Measurement labels** (optionally **Include group names**), as on the screen, and a **Legend with totals**: each group drawn on the sheet with what it adds up to there. When the groups do not fit, the legend ends with "… and N more".
+- **Sheets**: **Current sheet**, or **Selected sheets** to print several into one PDF (the open drawing's sheets and every sheet with measurements). Tick sheets one by one, all sheets of a drawing with the drawing's box, or every sheet with **Select all**; the count of selected sheets is shown beside it and the number of pages at the bottom of the dialog. Each sheet is opened in turn; when done, the sheet you started from is shown again. A sheet with nothing to print is left out and named in the status bar.
+- **PDF file**: **PDF/A-2b (archive)** and **Object data** (described below).
 
-The measurements of the sheet are printed, the zone filter applied. The page also has a title block with the project, the drawing, the sheet and the date. The drawing stays vector, and its text stays text when the font source has a TrueType font for it (the font is embedded in the PDF); text no available font can write is printed as a picture. The first print in a session loads the print module, which takes a few seconds.
+The measurements of the sheet are printed, the zone filter applied. The drawing stays vector, and its text stays text when the font source has a TrueType font for it (the font is embedded in the PDF); text no available font can write is printed as a picture. The first print in a session loads the print module, which takes a few seconds.
+
+The PDF keeps the drawing's layers, and adds one layer per group of measurements ("Measurements - Walls"), so a PDF reader can switch them on and off. A layer off in the drawing is off in the PDF; when several sheets are printed and a layer is off in one drawing but on in another, it becomes two layers named with their drawings ("Furniture (plan-a.dwg)"). Each page also states its scale: a PDF reader's measuring tools, and QuantLibre when the PDF is added as a drawing, measure it in metres. A block placed many times (a door, a chair) is stored once in the file and placed where it goes, which keeps the file small.
+
+- **PDF/A-2b (archive)** makes a file for long-term keeping: it carries a colour profile and its metadata, and every font it uses is embedded. Text that no embedded font can write is printed as a picture. A company blank, and the drawing, must themselves be fit for PDF/A: when one has fonts that are not embedded, CMYK colours, LZW compression or the like, the status bar says what and where, and the file is not PDF/A.
+- **Object data** marks each object of the drawing in the PDF with its handle, type, block name and layer, for programs that read such marks. The file gets larger.
+
+#### Print templates
+
+A template sets the page around the drawing. The **⋯** button next to **Template** opens its commands: **Edit…** changes the template chosen, **New…** starts a new one, **Duplicate** copies the one chosen, **Import…** reads a `.print.json` file and **Export…** saves the chosen template as one (with its logo or blank), so a company layout can be shared between projects (a logo that is not in this browser is left out, and the status bar says so; a template whose blank is not here cannot be exported); **Delete** removes it. In a project opened read-only, templates can be used and exported but not changed. The built-in *Standard* template cannot be changed or deleted; **New…** starts from its layout. Templates are kept in the project and travel in its package.
+
+A template is either a **layout from settings**:
+
+- paper, orientation, margin, where the legend goes (under the drawing, at the right, or none) and the height of the title block;
+- the **title block**: cells, each with a caption, a value and a width (cells share the line by their widths), in the order you set;
+- a **logo** (PNG or JPEG, up to 2 MB) at the left of the title block;
+- a **header** and a **footer** line;
+
+or a **company blank (PDF)**: a page of your own PDF (a frame with your title block, up to 20 MB) printed under the sheet. Drag on its preview to set the **drawing window** and the **legend box**, then add **texts** and click where each goes (size, alignment, bold). The page is the size of the blank as a PDF reader shows it (its visible area, turned as the file says). Layers of the blank come along, under **Blank** in the PDF reader's layer list. A blank protected by a password cannot be used.
+
+Texts may hold **fields** in braces, replaced on every page: `{project}`, `{drawing}`, `{file}`, `{sheet}`, `{revision}`, `{scale}`, `{date}`, `{page}`, `{pages}`, `{paper}`. **Insert a field…** puts one where the cursor is. Write `{{` or `}}` for a brace.
 
 ---
 
@@ -674,42 +704,42 @@ Workbook quantities and rates, group formulas and variables accept formulas:
 
 A formula that refers to itself through other formulas, divides by zero or uses an unknown name gives an error instead of a number.
 
-**Variables** (workbook toolbar, Project tab) are named values used by formulas: a name, a number or a formula, a unit and a note — for example `thickness = 0,2` m or `steel = 7,85` kg/m.
+**Variables** (workbook toolbar, Project tab) are named values used by formulas: a name, a number or a formula, a unit and a note — for example `thickness = 0,2` m or `steel = 7,85` kg/m. Type a new one in the last row of the table and press **Add variable** (or Enter); the value column shows what each variable gives now, or why it gives nothing. The operators, functions and notation are listed under the table.
 
-**Group formula.** A group can work out its own quantity from what was measured: **Formula…** in the group's context menu (or Measure tab → **More**) — for example `qty * 7.85` with the unit *kg* gives the weight of steel measured as a length, `baseArea * 0.2` the volume of a screed. The window shows the result as you type. A group with a formula shows its result where its quantity is used: in workbook rows linked to it, in `{Group name}`, in the Excel report and in the quantities file; the measured total stays in the groups tree and the table.
+**Group formula.** A group can work out its own quantity from what was measured: **Formula…** in the group's context menu (or Measure tab → **More**) — for example `qty * 7.85` with the unit *kg* gives the weight of steel measured as a length, `baseArea * 0.2` the volume of a screed. The window shows the result as you type; click one of the quantity names under the formula (`qty`, `perimeter`, `baseArea`, …) to insert it at the cursor. **Apply** keeps the formula. A group with a formula shows its result where its quantity is used: in workbook rows linked to it, in `{Group name}`, in the Excel report and in the quantities file; the measured total stays in the groups tree and the table.
 
 ### Check panel
 
 The **Check** tab of the bottom panel lists what can make the quantities wrong, the errors first; the number on the tab counts errors and warnings. It finds:
 
-- errors: formulas that give no value (variables, group formulas, workbook quantities and rates), measurements in a region that is not to scale, measurements broken by a revision;
+- errors: formulas that give no value (variables, group formulas, workbook quantities and rates), measurements in a region that is not to scale, measurements made invalid by a revision;
 - warnings: sheets whose scale was not checked, measurements not accepted after a revision, measurements without a zone of a required category, drawings whose file is not in this browser, workbook rows adding up groups of different units, workbook rows without a quantity, and — when some rows have a rate — rows with a quantity but no rate;
 - notes: groups without measurements, groups that are not in the workbook, measurements left out of the totals.
 
 Click an item to go to it: the measurements are shown on their sheet, the workbook opens with the row selected, a formula opens in its window.
 
-The **Excel report** window says at the top how many errors and warnings the Check panel finds; **Look first** closes the window and opens the panel. The report can still be saved.
+The **Excel report** window says at the bottom how many errors and warnings the Check panel finds; **Open Check** closes the window and opens the panel. The report can still be saved.
 
 ### Excel report
 
-**Excel report** (Project tab, File menu, workbook toolbar) saves one report as an `.xlsx` file. Choose the report in its window; what you choose is remembered in the browser. Each report is a snapshot: its sheet starts with the project name and the date and time it was made.
+**Excel report** (Project tab, File menu, workbook toolbar) saves one report as an `.xlsx` file. Choose the report under **Contents** and its **Options**; what you choose is remembered in the browser. Each report is a snapshot: its sheet starts with the project name and the date and time it was made.
 
-- **Workbook** — the bill: code, description, quantity, unit, rate and amount, with the project name and date at the top. Amounts and heading sums are Excel formulas, so the sheet can be worked on further (a heading sums the rows under it with `SUBTOTAL`, which does not count the sums of the headings inside it). Options: how many **levels** to show (a heading at the last level shown carries its amount); **Rates and amounts** (off: quantities only, a bill for others to price); **Where the quantities come from** (the linked groups or the formula); **Notes**.
-- **Quantities by groups** — every group under its folders with its quantity and unit (a group formula applied). Options: **Columns by zones** (a column per zone of the chosen category, plus measurements without a zone); **Measured in detail** (number of measurements, manual and not accepted parts, the part not in totals, heights and widths, derived quantities, the formula).
-- **Measurements** — one row per measurement to check where the quantities come from: group, drawing, sheet, zones, quantity, unit, the revision of the drawing it was measured on (when the drawing has revisions), status (not accepted, not in totals), approval status, note and the measurement ID — paste IDs into **Go to measurement…** (Ctrl+G) to find them in the app. Options: **How measured** (method, input, measured value, multiplier, scale region, derived quantities); **Who and when**.
+- **Workbook** — the bill: code, description, quantity, unit, rate and amount, with the project name and date at the top. Amounts and heading sums are Excel formulas, so the sheet can be worked on further (a heading sums the rows under it with `SUBTOTAL`, which does not count the sums of the headings inside it). Options: how many **levels** to show (a heading at the last level shown carries its amount); **Rates and amounts** (clear it for quantities only, a bill for others to price); **Quantity sources** (the linked groups or the formula); **Notes**.
+- **Quantities by group** — every group under its folders with its quantity and unit (a group formula applied). Options: **Columns by zone** (a column per zone of the chosen category, plus measurements without a zone); **Measurement details** (number of measurements, manual and not accepted parts, the part not in totals, heights and widths, derived quantities, the formula).
+- **Measurements** — one row per measurement to check where the quantities come from: group, drawing, sheet, zones, quantity, unit, the revision of the drawing it was measured on (when the drawing has revisions), status (not accepted, not in totals), approval status, note and the measurement ID — paste IDs into **Go to measurement…** (Ctrl+G) to find them in the app. Options: **Measurement method** (method, input, measured value, multiplier, scale region, derived quantities); **Author and date**.
 
-**Also add sheets**: **Drawings and revisions** (files, revisions, what changed) and **Variables**. Columns with nothing in them are left out. Numbers are written as numbers. For a complete machine-readable copy of the quantities use [Quantities (JSON)](#quantities-for-other-programs-json).
+**Additional sheets**: **Drawings and revisions** (files, revisions, what changed) and **Variables**. Columns with nothing in them are left out. Numbers are written as numbers. For a complete machine-readable copy of the quantities use [Quantities (JSON)](#quantities-for-other-programs-json).
 
 ### Bill of quantities from Excel
 
 When a client sends a bill of quantities as an Excel file, QuantLibre can fill its quantity column without changing anything else in it.
 
-1. **BOQ from Excel** (Project tab, workbook toolbar) → **Open .xlsx…**. The file is kept with the project.
-2. Choose the **sheet** and the columns of the **code**, **description** and **quantity** (they are guessed from the header row in English, Spanish or Russian).
-3. Rows are linked automatically: the same code as a workbook row, else the same description as a workbook row or a group name. **Match** links the rows still free; for any row you can choose the workbook row or group it takes its quantity from, or none. The table shows what is in the file now and what will be written.
-4. **Save filled** saves a copy named `<file> — QuantLibre.xlsx`: only the quantity cells of linked rows change, a cell holding an Excel formula is left as it is (the message lists such cells), and Excel recalculates the file when it opens it.
+1. **Client BOQ (Excel)** (Project tab, workbook toolbar) → **Open .xlsx file…**. The file is kept with the project; a project can keep several, chosen in **File**.
+2. Choose the **sheet** and the columns of the **code**, **description** and **quantity** (they are guessed from the header row in English, Spanish or Russian; each column is listed with its header text).
+3. Rows are linked automatically: the same code as a workbook row, else the same description as a workbook row or a group name. **Link automatically** links the rows still free; for any row you can choose the workbook row or group it takes its quantity from, or none. The table shows what is in the file now (**In the file**) and what will be written (**New value**).
+4. **Save filled file** saves a copy named `<file> — QuantLibre.xlsx`: only the quantity cells of linked rows change, a cell holding an Excel formula is left as it is (the message lists such cells), and Excel recalculates the file when it opens it.
 
-The links follow the project: when the quantities change, save the filled file again. **Remove** takes the file out of the project.
+The links follow the project: when the quantities change, save the filled file again. The **⋯** menu next to the file opens another file or removes this one from the project (**Remove from project**).
 
 ### Quantities for other programs (JSON)
 
@@ -717,13 +747,13 @@ The links follow the project: when the quantities change, save the filled file a
 
 ### Error log
 
-What goes wrong — a file that cannot be imported, a drawing that cannot be opened, a save or an export that fails, a formula that stops giving a value — is kept in the **Error log** as well as said in the status bar. The status bar shows **Log: N** when there are entries you have not read; click it (or **Error log** on the Project tab or in the File menu) to read them, newest first, with the time, the project and the details. **Save as text** saves the log for a bug report; **Clear** empties it. The log is kept in this browser (the last 200 entries); the same message repeated within a minute is counted, not repeated.
+What goes wrong — a file that cannot be imported, a drawing that cannot be opened, a save or an export that fails, a formula that stops giving a value — is kept in the **Error log** as well as said in the status bar. The status bar shows **Log: N** when there are entries you have not read; click it (or **Error log** on the Project tab or in the File menu) to read them, newest first, with the time, the project and the details. **Save to file** saves the log as text for a bug report; **Clear** empties it (both appear only when the log has entries). The log is kept in this browser (the last 200 entries); the same message repeated within a minute is counted, not repeated.
 
 ---
 
 ## 13. Keyboard shortcuts
 
-Press **?** in the application for the full list.
+Press **?** in the application for the full list, grouped by measuring, drafting aids, view, and editing.
 
 | Key | Action |
 |---|---|
@@ -771,7 +801,7 @@ Press **?** in the application for the full list.
 - **Hatches.** The area comes from the hatch itself. Its outline is its boundary; holes inside it become cut-outs of the measurement. A hatch made of separate parts is measured one part at a time: a click takes the part under the cursor (each part can be measured into the same group once), whose area is then computed from its boundary (arcs taken as short straight pieces), not read from the hatch. A hatch tilted out of the drawing plane, or one with a very large number of boundary points, is outlined by its bounding box. Used as a cut-out, a hatch cuts its whole outline, its holes included.
 - **Sheets are in sheet units.** Measuring on a layout uses sheet units: inside a viewport region the viewport scale applies, elsewhere calibrate the sheet. Viewport regions are rectangles (a clipped viewport keeps its rectangular frame) and ignore a view twist.
 - **Clipped blocks and references (XCLIP).** Only the part inside the clip boundary is shown, and only that part is picked, snapped to, counted (a block counts where its insertion point is), highlighted and used by Room by click: a line crossing the boundary is measured by object up to it (the piece under the cursor). A hatch or text crossing the boundary is taken whole. A clip that hides the inside of its boundary ("invert") is not always read correctly from the file.
-- **Dynamic blocks.** "All such blocks" tells the states of a dynamic block apart by their anonymous blocks: two states that AutoCAD stores in the same anonymous block count as one. The family is known only when the drawing carries the dynamic-block data (most DWG files do).
+- **Dynamic blocks.** "All block instances" tells the states of a dynamic block apart by their anonymous blocks: two states that AutoCAD stores in the same anonymous block count as one. The family is known only when the drawing carries the dynamic-block data (most DWG files do).
 - **Room by click** is experimental: it works on the lines visible on the screen, so layers that are not walls must be switched off (through a viewport, a layer frozen only in that viewport still counts as a wall); an opening wider than the gap leaves the room open; very large views lower the precision (zoom to the floor you measure).
 - **Turning the view** works in quarter turns and not on paper sheets with viewports.
 - **Several tabs** coordinate through the browser (Web Locks); in a browser without them every tab edits and the last one to save wins.

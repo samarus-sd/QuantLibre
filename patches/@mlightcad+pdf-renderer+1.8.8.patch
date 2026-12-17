@@ -1,0 +1,114 @@
+diff --git a/node_modules/@mlightcad/pdf-renderer/dist/index.js b/node_modules/@mlightcad/pdf-renderer/dist/index.js
+index 7a504bb..3dca116 100644
+--- a/node_modules/@mlightcad/pdf-renderer/dist/index.js
++++ b/node_modules/@mlightcad/pdf-renderer/dist/index.js
+@@ -37862,7 +37862,7 @@ class $s {
+         ocg: f,
+         embedActualText: n.embedTextActualText !== !1,
+         embedEntityMarkedContent: n.embedEntityMarkedContent === !0,
+-        formReuse: !1,
++        formReuse: n.blockForms === !0,
+         localToDrawing: h,
+         drawingRebase: h
+       });
+@@ -38340,8 +38340,9 @@ class Bt {
+       );
+       l = l ? l.clone().multiply(y) : y;
+     }
+-    const h = l ? WP(r.localToDrawing, l) : r.localToDrawing;
+-    {
++    const h = l ? WP(r.localToDrawing, l) : r.localToDrawing, qk = r.formReuse === !0 && i && n._page && this._children.length > 0 && !this._clipBox && !Sv(this._userData) ? qlSimilarity(h) : void 0;
++    if (qk) qlPaintInsertForm(this, n, r, a, qk);
++    else {
+       const y = Sv(this._userData), x = !!this._clipBox || !!y;
+       if (x && (n.save(), this._clipBox && n.clipRect(
+         r.drawingRebase ? vr.mapRect(this._clipBox, r.drawingRebase) : this._clipBox
+@@ -38541,6 +38542,54 @@ function VP(t, e) {
+     height: Math.abs(a.y - i.y)
+   };
+ }
++// QuantLibre patch (blockForms): a block reference whose transform is a rotation, a mirror and a uniform scale
++// is painted once into a Form XObject, at its scale, and placed by `cm`; every reference that paints the same
++// bytes reuses it. Line widths, dashes and the minimum line width come out as when painted in place (they are
++// computed at the same scale); the form shares the page's resources, so fonts, opacity, layers and nested
++// forms resolve as on the page.
++function qlSimilarity(h) {
++  if (!h) return;
++  const e = h.elements, a = e[0], b = e[1], c = e[4], d = e[5];
++  const s = Math.hypot(a, b), t = Math.hypot(c, d);
++  if (!(s > 0) || !Number.isFinite(s) || Math.abs(s - t) > 1e-9 * s || Math.abs(a * c + b * d) > 1e-9 * s * t) return;
++  if (Math.abs(e[3]) > 1e-12 || Math.abs(e[7]) > 1e-12 || Math.abs(e[15] - 1) > 1e-12) return;
++  return { scale: new dr().makeScale(s, s, 1), cm: [a / s, b / s, c / s, d / s, e[12], e[13]] };
++}
++function qlPageResources(n) {
++  const name = T.of("Resources"), page = n._page.node, cur = page.get(name);
++  if (cur && typeof cur.objectNumber == "number") return cur;
++  const dict = cur ?? n._doc.context.obj({}), ref = n._doc.context.register(dict);
++  return page.set(name, ref), ref;
++}
++function qlPaintInsertForm(node, n, r, a, k) {
++  n.compact();
++  const seg0 = n._segments.length, len0 = n._segmentLength;
++  node._ops.length > 0 && n.drawOps(node._ops, (C) => VP(C, k.scale), k.scale);
++  const w = { ...r, insertLayer: a, localToDrawing: k.scale };
++  for (const C of node._children) C.paint(w);
++  n.compact();
++  const parts = n._segments.splice(seg0);
++  n._segmentLength = len0;
++  let size = 0;
++  for (const p of parts) size += p.length;
++  if (size === 0) return;
++  const bytes = new Uint8Array(size);
++  let off = 0, hash = 2166136261;
++  for (const p of parts) bytes.set(p, off), off += p.length;
++  for (let j = 0; j < size; j++) hash = Math.imul(hash ^ bytes[j], 16777619);
++  const key = `qlInsert:${size}:${(hash >>> 0).toString(36)}`, seen = n._forms.qlBytes ?? (n._forms.qlBytes = /* @__PURE__ */ new Map()), before = seen.get(key);
++  if (before && (before.length !== size || before.some((v, j) => v !== bytes[j]))) {
++    n._segments.push(bytes), n._segmentLength += size;
++    return;
++  }
++  let name = n.reuseForm(key);
++  if (!name) {
++    const ref = n.createFormXObject(bytes, { minX: -1e8, minY: -1e8, maxX: 1e8, maxY: 1e8 }, qlPageResources(n));
++    name = n.registerForm(key, ref), seen.set(key, bytes);
++  }
++  n.push(`q ${k.cm.map((v) => xe(v)).join(" ")} cm /${name} Do Q
++`);
++}
+ function WP(t, e) {
+   return t ? t.clone().multiply(e) : e.clone();
+ }
+@@ -39165,7 +39214,7 @@ class sg {
+     return this._fonts;
+   }
+   configureExport(e) {
+-    this._title = e.title, this._paper = e.paper, this._marginMm = e.marginMm, this._colorMode = e.colorMode === "monochrome" ? "monochrome" : "color", this._pageBackground = this._colorMode === "monochrome" ? "none" : e.background ?? "none", this._glyphProvider = e.glyphProvider, this._fitBox = e.fitBox, this._embedTextActualText = e.embedTextActualText !== !1, this._embedEntityMarkedContent = e.embedEntityMarkedContent === !0, this._textMode = e.textMode === "text" ? "text" : "vector", e.fontMapping && this.setFontMapping(e.fontMapping), e.ltscale != null && (this.ltscale = e.ltscale), e.celtscale != null && (this.celtscale = e.celtscale), e.showLineWeight != null && (this.showLineWeight = e.showLineWeight);
++    this._title = e.title, this._paper = e.paper, this._marginMm = e.marginMm, this._colorMode = e.colorMode === "monochrome" ? "monochrome" : "color", this._pageBackground = this._colorMode === "monochrome" ? "none" : e.background ?? "none", this._glyphProvider = e.glyphProvider, this._fitBox = e.fitBox, this._embedTextActualText = e.embedTextActualText !== !1, this._embedEntityMarkedContent = e.embedEntityMarkedContent === !0, this._blockForms = e.blockForms === !0, this._textMode = e.textMode === "text" ? "text" : "vector", e.fontMapping && this.setFontMapping(e.fontMapping), e.ltscale != null && (this.ltscale = e.ltscale), e.celtscale != null && (this.celtscale = e.celtscale), e.showLineWeight != null && (this.showLineWeight = e.showLineWeight);
+   }
+   get styleContext() {
+     return {
+@@ -39755,6 +39804,7 @@ class sg {
+       fitBox: this._fitBox,
+       embedTextActualText: this._embedTextActualText,
+       embedEntityMarkedContent: this._embedEntityMarkedContent,
++      blockForms: this._blockForms,
+       fonts: this._fonts,
+       colorMode: this._colorMode,
+       ...e
+diff --git a/node_modules/@mlightcad/pdf-renderer/lib/AcPdfExportOptions.d.ts b/node_modules/@mlightcad/pdf-renderer/lib/AcPdfExportOptions.d.ts
+index f8ddad5..0dd66d8 100644
+--- a/node_modules/@mlightcad/pdf-renderer/lib/AcPdfExportOptions.d.ts
++++ b/node_modules/@mlightcad/pdf-renderer/lib/AcPdfExportOptions.d.ts
+@@ -50,6 +50,12 @@ export interface AcPdfExportOptions {
+      * downstream tool needs the metadata.
+      */
+     embedEntityMarkedContent?: boolean;
++    /**
++     * QuantLibre patch: paint block references whose transform is a rotation,
++     * a mirror and a uniform scale as shared Form XObjects placed by `cm`.
++     * Defaults to false.
++     */
++    blockForms?: boolean;
+     /** Overlay invisible PDF text for search. Defaults to false. */
+     embedInvisibleText?: boolean;
+     /** Embed a CAD JSON sidecar. Defaults to false. */

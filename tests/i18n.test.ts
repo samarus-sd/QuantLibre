@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { quantitiesCsv } from '../src/core/exchange'
 import { emptyProject, ProjectStore } from '../src/core/project'
 import { fmt } from '../src/core/units'
-import { detectLocale, getLocale, LOCALES, setLocale, t } from '../src/i18n'
+import { detectLocale, engineTexts, getLocale, LOCALES, setLocale, t } from '../src/i18n'
 import { en } from '../src/i18n/en'
 
 const placeholders = (s: string) => [...new Set([...s.matchAll(/\{(\w+)(?:\}|, plural,)/g)].map(m => m[1]))].sort()
@@ -39,6 +39,14 @@ describe('i18n', () => {
     expect(t('kind.count')).toBe('Счёт')
   })
 
+  it('the CAD engine gets its own texts in the interface language, without the prefix', () => {
+    expect(engineTexts('en')['notification.center.title']).toBe('Notifications')
+    expect(engineTexts('ru')['notification.center.title']).toBe('Уведомления')
+    expect(engineTexts('es')['message.failedToOpenFile']).toContain('{fileName}')
+    // our own `engine.*` keys (coordinate input) are not the engine's
+    expect(Object.keys(engineTexts('en')).some(k => k.startsWith('input'))).toBe(false)
+  })
+
   it('CSV numbers use the decimal separator of the interface language', () => {
     const st = new ProjectStore(emptyProject('t'))
     const d = st.addDrawing({ name: 'A.dwg', fileId: 'f', size: 1 })
@@ -55,7 +63,7 @@ describe('i18n', () => {
     expect(t('zones.nSelected', { n: 3 })).toBe('3 zones')
     setLocale('ru')
     expect([1, 3, 5, 21, 1.5].map(n => t('zones.nSelected', { n }))).toEqual(['1 зона', '3 зоны', '5 зон', '21 зона', '1.5 зоны'])
-    expect(t('dlg.removeDrawing.textLines', { name: 'A', n: 1 })).toBe('Убрать «A» из проекта вместе с 1 замером?')
+    expect(t('dlg.removeDrawing.textLines', { name: 'A', n: 1 })).toBe('Убрать «A» из проекта вместе с 1 измерением?')
     setLocale('es')
     expect(t('status.linesDeleted', { n: 1 })).toBe('1 medición eliminada (Ctrl+Z para recuperar)')
     // an exact number wins over the category ("=0 {}" says nothing for none)

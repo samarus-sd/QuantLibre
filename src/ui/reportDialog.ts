@@ -6,6 +6,7 @@ import { zoneCategoryName } from '../core/names'
 import { t } from '../i18n'
 import { modal } from './dialogs'
 import { h, replace } from './dom'
+import { icon } from './icons'
 
 const KEY = 'quantlibre.report'
 
@@ -32,14 +33,16 @@ export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => v
   if (o.kind === 'workbook' && !hasWorkbook) o.kind = 'groups'
   if (o.zoneCategoryId && !p.zoneCategories.some(c => c.id === o.zoneCategoryId)) o.zoneCategoryId = undefined
 
-  const check = (key: 'prices' | 'source' | 'notes' | 'details' | 'how' | 'who' | 'drawings' | 'variables', label: string, opts: { hint?: string; disabled?: boolean } = {}) =>
-    h(
-      'label',
-      { class: 'radiorow' },
-      h('input', { type: 'checkbox', checked: o[key] && !opts.disabled, disabled: opts.disabled, onchange: (e: Event) => (o[key] = (e.target as HTMLInputElement).checked) }),
-      h('span', null, label, opts.hint ? h('span', { class: 'muted' }, ` — ${opts.hint}`) : null)
-    )
-  const options = h('div', { class: 'report-opts' })
+  const section = (title: string, ...children: (Node | null)[]) => h('section', { class: 'pd-sec' }, h('h4', null, title), ...children)
+  const field = (label: string, control: Node) => h('label', { class: 'pd-field' }, h('span', { class: 'pd-label' }, label), control)
+  /** A box with its label; `note` — a quieter line under it saying what it changes. */
+  const check = (key: 'prices' | 'source' | 'notes' | 'details' | 'how' | 'who' | 'drawings' | 'variables', label: string, opts: { note?: string; disabled?: boolean } = {}) => {
+    const box = h('input', { type: 'checkbox', checked: o[key] && !opts.disabled, disabled: opts.disabled, onchange: (e: Event) => (o[key] = (e.target as HTMLInputElement).checked) })
+    return opts.note
+      ? h('label', { class: 'pd-check described' + (opts.disabled ? ' off' : '') }, box, h('span', null, h('span', null, label), h('span', { class: 'pd-check-note' }, opts.note)))
+      : h('label', { class: 'pd-check' + (opts.disabled ? ' off' : '') }, box, h('span', null, label))
+  }
+  const options = h('div', null)
   const renderOptions = () => {
     if (o.kind === 'workbook') {
       const levels = h(
@@ -47,7 +50,7 @@ export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => v
         { onchange: (e: Event) => (o.levels = Number((e.target as HTMLSelectElement).value)) },
         ...[0, 1, 2, 3].map(n => h('option', { value: String(n), selected: o.levels === n }, n ? String(n) : t('report.levels.all')))
       )
-      replace(options, h('label', { class: 'field' }, t('report.levels'), levels), check('prices', t('report.prices'), { hint: t('report.prices.hint') }), check('source', t('report.source')), check('notes', t('report.notes')))
+      replace(options, field(t('report.levels'), levels), check('prices', t('report.prices'), { note: t('report.prices.hint') }), check('source', t('report.source')), check('notes', t('report.notes')))
     } else if (o.kind === 'groups') {
       const zones = h(
         'select',
@@ -55,9 +58,9 @@ export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => v
         h('option', { value: '' }, t('report.zones.none')),
         ...p.zoneCategories.map(c => h('option', { value: c.id, selected: o.zoneCategoryId === c.id }, zoneCategoryName(c)))
       )
-      replace(options, h('label', { class: 'field' }, t('report.zones'), zones), check('details', t('report.details'), { hint: t('report.details.hint') }))
+      replace(options, field(t('report.zones'), zones), check('details', t('report.details'), { note: t('report.details.hint') }))
     } else {
-      replace(options, check('how', t('report.how'), { hint: t('report.how.hint') }), check('who', t('report.who')))
+      replace(options, check('how', t('report.how'), { note: t('report.how.hint') }), check('who', t('report.who')))
     }
   }
   const kindRow = (k: ReportKind) => {
@@ -67,25 +70,27 @@ export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => v
       o.kind = k
       renderOptions()
     })
-    return h('label', { class: 'radiorow' + (off ? ' muted' : '') }, r, h('span', null, h('b', null, t(`report.kind.${k}`)), h('span', { class: 'muted' }, ` — ${off ? t('report.noWorkbook') : t(`report.kind.${k}.tip`)}`)))
+    return h(
+      'label',
+      { class: 'pd-check described' + (off ? ' off' : '') },
+      r,
+      h('span', null, h('span', null, t(`report.kind.${k}`)), h('span', { class: 'pd-check-note' }, off ? t('report.noWorkbook') : t(`report.kind.${k}.tip`)))
+    )
   }
   renderOptions()
   let dlg: HTMLDialogElement | undefined
-  const issues =
-    checks && (checks.errors || checks.warnings)
-      ? h(
-          'p',
-          { class: `report-checks${checks.errors ? ' err' : ''}` },
-          h('span', null, t('report.checks', { e: checks.errors, w: checks.warnings })),
-          ' ',
-          h('button', { type: 'button', class: 'btn small', onclick: () => (dlg?.close(), checks.open()) }, t('report.checks.open'))
-        )
-      : null
   const body = [
-    ...(issues ? [issues] : []),
-    h('div', { class: 'report-kinds' }, ...REPORT_KINDS.map(kindRow)),
-    options,
-    h('div', { class: 'report-opts' }, h('b', { class: 'small' }, t('report.sheets')), check('drawings', t('report.drawings')), check('variables', t('report.variables'), { disabled: !p.variables?.length }))
+    h('div', { class: 'pd-wide' }, section(t('report.section.kind'), ...REPORT_KINDS.map(kindRow))),
+    h(
+      'div',
+      { class: 'pd-cols' },
+      h('div', { class: 'pd-col' }, section(t('report.section.options'), options)),
+      h(
+        'div',
+        { class: 'pd-col' },
+        section(t('report.sheets'), check('drawings', t('report.drawings')), check('variables', t('report.variables'), { disabled: !p.variables?.length }))
+      )
+    )
   ]
   dlg = modal(
     t('report.title'),
@@ -101,5 +106,16 @@ export function reportDialog(p: Readonly<Project>, save: (o: ReportOptions) => v
     },
     t('report.save')
   )
+  dlg.classList.add('print-dialog', 'report-dialog', 'excel')
+  // what the Check panel finds now, with a way to look at it before exporting
+  if (checks && (checks.errors || checks.warnings))
+    dlg.querySelector('.dlg-buttons')?.prepend(
+      h(
+        'span',
+        { class: 'pd-foot-note' + (checks.errors ? ' err' : ' warn') },
+        icon('warning', 'ico sm'),
+        h('span', null, t('report.checks', { e: checks.errors, w: checks.warnings }), ' ', h('button', { type: 'button', class: 'linklike', onclick: () => (dlg?.close(), checks.open()) }, t('report.checks.open')))
+      )
+    )
   dlg.showModal()
 }

@@ -25,6 +25,11 @@ export interface PdfiumModule {
   _FPDFBitmap_GetFormat(bitmap: number): number
   _FPDFBitmap_GetBuffer(bitmap: number): number
   _FPDFBitmap_Destroy(bitmap: number): void
+  _FPDF_GetPageWidthF(page: number): number
+  _FPDF_GetPageHeightF(page: number): number
+  _FPDFBitmap_Create(width: number, height: number, alpha: number): number
+  _FPDFBitmap_FillRect(bitmap: number, left: number, top: number, width: number, height: number, color: number): number
+  _FPDF_RenderPageBitmap(bitmap: number, page: number, startX: number, startY: number, sizeX: number, sizeY: number, rotate: number, flags: number): void
 }
 
 export default function createPdfium(options?: { wasmBinary?: ArrayBuffer | Uint8Array; locateFile?: (path: string, dir: string) => string }): Promise<PdfiumModule>

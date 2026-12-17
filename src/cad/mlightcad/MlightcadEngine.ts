@@ -83,7 +83,7 @@ import type {
   XrefFileSource
 } from '../engine'
 import { CadError } from '../engine'
-import { pdfPlacement } from './pdfLayout'
+import { exportDrawingPage } from './pdfExport'
 import { addPicture, EMPTY_DXF } from './paged'
 import type { PdfPageImport } from './pdfImport'
 import { pdfViewportIds, type PdfViewportScale } from '../../core/pdfPage'
@@ -300,7 +300,10 @@ export class MlightcadEngine implements CadEngine {
     })
     eventBus.on('fonts-not-found', () => this.hideFontWarnings())
     try {
-      acapNotificationCenter().subscribe?.(() => this.hideFontWarnings())
+      acapNotificationCenter().subscribe?.(() => {
+        this.hideFontWarnings()
+        this.applyNoticeLabels()
+      })
     } catch {
       /* no centre: nothing to hide */
     }
@@ -322,12 +325,45 @@ export class MlightcadEngine implements CadEngine {
     return this._isOpen
   }
 
-  setUiLocale(locale: string): void {
+  setUiLocale(locale: string, texts: Record<string, string> = {}): void {
     try {
       AcApI18n.setCurrentLocale(locale as never)
     } catch {
       /* locale not provided by the engine: keep its current one */
     }
+    // our translations of what the engine shows go over its own texts of that locale
+    type Tree = { [k: string]: string | Tree }
+    const tree: Tree = {}
+    for (const [path, text] of Object.entries(texts)) {
+      const parts = path.split('.')
+      let node = tree
+      for (const p of parts.slice(0, -1)) node = (typeof node[p] === 'object' ? node[p] : (node[p] = {})) as Tree
+      node[parts[parts.length - 1]] = text
+    }
+    if (Object.keys(tree).length)
+      try {
+        AcApI18n.mergeLocaleMessage(locale as never, { main: tree })
+      } catch {
+        /* an engine without this registry: its texts stay as they are */
+      }
+    this.uiTexts = texts
+    this.applyNoticeLabels()
+  }
+
+  /** What `setUiLocale` was last given: the notification centre may be built after it. */
+  private uiTexts: Record<string, string> = {}
+
+  /** The notification centre reads its labels only when built and when its panel opens, and its backdrop label is fixed English. */
+  private applyNoticeLabels(): void {
+    const title = this.uiTexts['notification.center.title']
+    const close = this.uiTexts['notification.center.close']
+    for (const el of document.querySelectorAll<HTMLElement>('.ml-ui-notification-center__bell, .ml-ui-notification-center__panel')) {
+      if (!title) break
+      if (el.classList.contains('ml-ui-notification-center__bell')) el.title = title
+      el.setAttribute('aria-label', title)
+    }
+    if (close)
+      for (const el of document.querySelectorAll('.ml-ui-notification-center__backdrop')) el.setAttribute('aria-label', close)
   }
 
   /** Our messages in the engine's notification centre, by key. */
@@ -1449,29 +1485,11 @@ export class MlightcadEngine implements CadEngine {
   exportPdfPage(r: PdfPageRequest): Promise<PdfPage | undefined> {
     return this.exclusive(async () => {
       if (!this._isOpen) return undefined
-      // the PDF packages are loaded on the first print only
-      const [core, renderer] = await Promise.all([import('@mlightcad/cad-pdf-core'), import('@mlightcad/pdf-renderer')])
-      const db = this.db
-      const fitBox = { min: { x: r.box.minX, y: r.box.minY }, max: { x: r.box.maxX, y: r.box.maxY } }
-      const options = core.acexPdfBuildRendererOptions(db, {
-        title: r.title,
-        modelSpaceFit: 'display',
-        displayBox: fitBox,
-        exportLayouts: false,
-        textMode: 'text',
-        colorMode: r.mono ? 'monochrome' : 'color',
+      return exportDrawingPage(this.db, r, {
+        blockId: this.spaceId(),
         fontMapping: spelledFontMapping(this.fontMap, this.fontSpellings),
         textFontResolver: name => this.cadTextFont(name)
       })
-      const data = await renderer.exportDatabaseToPdf(db, {
-        ...options,
-        blockId: this.spaceId(),
-        paper: { widthMm: r.widthPt / renderer.PDF_POINTS_PER_MM, heightMm: r.heightPt / renderer.PDF_POINTS_PER_MM },
-        fitBox
-      })
-      // the renderer takes INSUNITS, 4 (mm) when the drawing has none (see createConfiguredRenderer)
-      const at = pdfPlacement(r.box, r.widthPt, r.heightPt, renderer.drawingUnitsToPdfPoints(db.insunits ?? 4))
-      return { data, ...at }
     })
   }
 

@@ -4,7 +4,7 @@ import type { DrawingRef } from '../core/model'
 import { drawingTitle } from '../core/names'
 import { fmt } from '../core/units'
 import { t } from '../i18n'
-import { modal } from './dialogs'
+import { fieldRow, footerNote, infoRow, modal, selectAllBox, valueDialog } from './dialogs'
 import { h } from './dom'
 import { icon } from './icons'
 
@@ -27,15 +27,14 @@ export interface AddChoice {
 }
 
 /**
- * "Add drawings": one row per file with a short name (default — the file name), the target folder,
+ * "Add drawings": the target folder, one row per file with a short name (default — the file name),
  * duplicates shown but not added. Resolves null when cancelled.
  */
 export function addDrawingsDialog(cands: AddCandidate[], folders: { id: string; text: string }[], folderId: string | undefined): Promise<AddChoice | null> {
   return new Promise(resolve => {
     const rows = cands.map(c => {
-      const include = h('input', { type: 'checkbox', checked: c.status !== 'duplicate', disabled: c.status !== 'new', 'aria-label': t('dlg.addDrawings.include') })
-      const title = h('input', { type: 'text', value: c.status === 'new' ? c.file.name : c.existing ? drawingTitle(c.existing) : c.file.name, maxlength: '200', disabled: c.status !== 'new', 'aria-label': t('dlg.addDrawings.title') })
-      include.addEventListener('change', () => (title.disabled = !include.checked))
+      const include = h('input', { type: 'checkbox', checked: c.status !== 'duplicate', disabled: c.status !== 'new', 'aria-label': t('dlg.addDrawings.include') }) as HTMLInputElement
+      const title = h('input', { type: 'text', value: c.status === 'new' ? c.file.name : c.existing ? drawingTitle(c.existing) : c.file.name, maxlength: '200', disabled: c.status !== 'new', 'aria-label': t('dlg.addDrawings.title') }) as HTMLInputElement
       const note =
         c.status === 'duplicate'
           ? h('div', { class: 'adnote muted' }, t('dlg.addDrawings.dup', { name: drawingTitle(c.existing!) }))
@@ -45,31 +44,46 @@ export function addDrawingsDialog(cands: AddCandidate[], folders: { id: string; 
       // a file with the name of a project drawing: most often its new issue
       const asRev =
         c.status === 'new' && c.sameName.length
-          ? h(
+          ? (h(
               'select',
               { class: 'adrev', 'aria-label': t('dlg.addDrawings.asWhat') },
               ...c.sameName.map(d => h('option', { value: d.id }, t('dlg.addDrawings.asRevision', { name: drawingTitle(d) }))),
               h('option', { value: '' }, t('dlg.addDrawings.asSeparate'))
-            )
+            ) as HTMLSelectElement)
           : null
-      if (asRev) asRev.addEventListener('change', () => (title.disabled = !!asRev.value || !include.checked))
-      if (asRev) title.disabled = true
+      const sync = () => {
+        title.disabled = c.status !== 'new' || !include.checked || !!asRev?.value
+        if (asRev) asRev.disabled = !include.checked
+      }
+      include.addEventListener('change', sync)
+      asRev?.addEventListener('change', sync)
+      sync()
       const tr = h(
         'tr',
         { class: c.status === 'new' ? '' : 'off' },
         h('td', null, include),
-        h('td', { class: 'adfile', title: c.file.name }, h('div', { class: 'fname' }, c.file.name), h('div', { class: 'muted' }, `${fmt(c.file.size / 1048576, 1)} ${t('unit.mb')}`), note, asRev),
+        h('td', { class: 'adfile', title: c.file.name }, h('div', null, h('span', { class: 'fname' }, c.file.name), h('span', { class: 'muted' }, ` · ${fmt(c.file.size / 1048576, 1)} ${t('unit.mb')}`)), note, asRev),
         h('td', null, title)
       )
       return { c, include, title, tr, asRev }
     })
-    const fresh = cands.filter(c => c.status === 'new').length
-    const sel = h('select', { 'aria-label': t('dlg.addDrawings.folder') }, h('option', { value: '' }, t('folder.rootItem')), ...folders.map(f => h('option', { value: f.id, selected: f.id === folderId }, f.text)))
+    const fresh = rows.filter(r => r.c.status === 'new')
+    const restored = rows.filter(r => r.c.status === 'restore').length
+    const summary = h('span')
+    const showSummary = () => {
+      const n = fresh.filter(r => r.include.checked).length
+      summary.textContent = [fresh.length ? t('dlg.addDrawings.summary', { n, total: fresh.length }) : '', restored ? t('dlg.addDrawings.attach', { n: restored }) : ''].filter(Boolean).join(' · ')
+    }
+    const all = selectAllBox(
+      fresh.map(r => r.include),
+      showSummary
+    )
+    const sel = h('select', null, h('option', { value: '' }, t('folder.rootItem')), ...folders.map(f => h('option', { value: f.id, selected: f.id === folderId }, f.text))) as HTMLSelectElement
     if (!folderId) sel.value = ''
     const body = [
-      h('p', { class: 'muted' }, t('dlg.addDrawings.intro')),
-      h('div', { class: 'adwrap' }, h('table', { class: 'adtable' }, h('thead', null, h('tr', null, h('th'), h('th', null, t('dlg.addDrawings.file')), h('th', null, t('dlg.addDrawings.title')))), h('tbody', null, ...rows.map(r => r.tr)))),
-      fresh ? h('label', { class: 'field' }, t('dlg.addDrawings.folder'), sel) : null
+      fresh.length ? fieldRow(t('dlg.addDrawings.folder'), sel) : null,
+      h('div', { class: 'adwrap' }, h('table', { class: 'adtable' }, h('thead', null, h('tr', null, h('th', null, all), h('th', null, t('dlg.addDrawings.file')), h('th', null, t('dlg.addDrawings.title')))), h('tbody', null, ...rows.map(r => r.tr)))),
+      fresh.length ? h('p', { class: 'pd-note' }, t('dlg.addDrawings.intro')) : null
     ].filter(Boolean) as Node[]
     const dlg = modal(
       t('dlg.addDrawings'),
@@ -83,26 +97,44 @@ export function addDrawingsDialog(cands: AddCandidate[], folders: { id: string; 
           folderId: sel.value || undefined
         })
       },
-      fresh ? t('dlg.addDrawings.ok') : t('cmd.ok')
+      fresh.length ? t('dlg.addDrawings.ok') : t('cmd.ok')
     )
-    dlg.classList.add('wide')
+    valueDialog(dlg, 'ad-dialog')
+    footerNote(dlg, summary)
+    showSummary()
     dlg.showModal()
-    rows.find(r => r.c.status === 'new')?.title.select()
+    fresh.find(r => !r.title.disabled)?.title.select()
   })
 }
 
 /** Files with the name of a project drawing but other content: which ones to use as its new version. */
 export function otherVersionDialog(list: { drawing: DrawingRef; file: File }[], notFound: string[]): Promise<number[] | null> {
   return new Promise(resolve => {
-    const boxes = list.map(() => h('input', { type: 'checkbox' }))
+    const boxes = list.map(x => h('input', { type: 'checkbox', 'aria-label': drawingTitle(x.drawing) }) as HTMLInputElement)
     const body: Node[] = []
     if (list.length)
       body.push(
-        h('p', null, t('missing.differs')),
-        h('div', { class: 'adwrap' }, ...list.map((x, i) => h('label', { class: 'checkrow' }, boxes[i], h('span', null, h('b', null, drawingTitle(x.drawing)), h('span', { class: 'muted' }, ` — ${x.file.name}`)))))
+        h('p', { class: 'pd-note value-lead' }, t('missing.differs')),
+        h(
+          'div',
+          { class: 'adwrap' },
+          h(
+            'table',
+            { class: 'adtable' },
+            h('thead', null, h('tr', null, h('th', null, selectAllBox(boxes)), h('th', null, t('missing.col.drawing')), h('th', null, t('missing.col.file')), h('th', { class: 'num' }, t('missing.col.size')))),
+            h(
+              'tbody',
+              null,
+              ...list.map((x, i) =>
+                h('tr', null, h('td', null, boxes[i]), h('td', null, drawingTitle(x.drawing)), h('td', { class: 'adfile' }, x.file.name), h('td', { class: 'num muted' }, `${fmt(x.file.size / 1048576, 1)} ${t('unit.mb')}`))
+              )
+            )
+          )
+        )
       )
-    if (notFound.length) body.push(h('p', { class: 'muted' }, t('missing.notFound', { names: notFound.join(', ') })))
-    const dlg = modal(t('missing.result'), body, ok => resolve(ok ? boxes.flatMap((b, i) => (b.checked ? [i] : [])) : null), list.length ? t('missing.useSelected') : t('cmd.ok'), list.length > 0)
+    if (notFound.length) body.push(infoRow(t('missing.notFoundLabel'), notFound.join(', ')))
+    const dlg = modal(list.length ? t('missing.otherTitle') : t('missing.result'), body, ok => resolve(ok ? boxes.flatMap((b, i) => (b.checked ? [i] : [])) : null), list.length ? t('missing.attach') : t('cmd.ok'), list.length > 0)
+    valueDialog(dlg, 'ad-dialog')
     dlg.showModal()
   })
 }

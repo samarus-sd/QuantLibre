@@ -7,6 +7,11 @@ import { icon } from './icons'
 
 export function errorLogDialog(log: ErrorLog): void {
   const box = h('div', { class: 'elog' })
+  const saveBtn = h('button', { type: 'button', class: 'btn', onclick: () => download('quantlibre-errors.txt', log.toText(), 'text/plain;charset=utf-8') }, icon('export', 'ico xs'), t('log.save'))
+  const clearBtn = h('button', { type: 'button', class: 'btn', onclick: () => {
+    log.clear()
+    render()
+  } }, icon('trash', 'ico xs'), t('log.clear'))
   const render = () => {
     const list = [...log.entries].reverse()
     replace(
@@ -31,22 +36,14 @@ export function errorLogDialog(log: ErrorLog): void {
               )
             )
           )
-        : h('p', { class: 'muted' }, t('log.empty')),
-      h(
-        'div',
-        { class: 'row' },
-        h('button', { type: 'button', class: 'btn small', disabled: !list.length, onclick: () => download('quantlibre-errors.txt', log.toText(), 'text/plain;charset=utf-8') }, icon('export', 'ico xs'), t('log.save')),
-        h('button', { type: 'button', class: 'btn small', disabled: !list.length, onclick: () => {
-          log.clear()
-          render()
-        } }, icon('trash', 'ico xs'), t('log.clear'))
-      ),
-      h('p', { class: 'muted small' }, t('log.note'))
+        : h('p', { class: 'elog-empty' }, icon('check', 'ico sm'), t('log.empty'))
     )
+    saveBtn.hidden = clearBtn.hidden = !list.length
   }
   render()
   log.markSeen()
-  const dlg = modal(t('log.title'), [box], () => undefined, t('cmd.close'), false)
-  dlg.classList.add('wide')
+  const dlg = modal(t('log.title'), [h('div', { class: 'pd-wide' }, box)], () => undefined, t('cmd.close'), false)
+  dlg.classList.add('print-dialog', 'elog-dialog')
+  dlg.querySelector('.dlg-buttons')?.prepend(h('span', { class: 'pd-foot-note' }, t('log.note')), saveBtn, clearBtn)
   dlg.showModal()
 }

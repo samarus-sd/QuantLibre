@@ -23,7 +23,12 @@ export function closeMenu(): void {
 }
 
 /** Open a menu under an anchor element or at a point (context menu). */
-export function openMenu(at: HTMLElement | { x: number; y: number }, entries: MenuEntry[], opts: { onClose?: () => void; minWidth?: number } = {}): void {
+export function openMenu(
+  at: HTMLElement | { x: number; y: number },
+  entries: MenuEntry[],
+  /** `parent`: where the menu goes (a modal dialog, whose outside is inert); the page by default. */
+  opts: { onClose?: () => void; minWidth?: number; parent?: HTMLElement } = {}
+): void {
   closeMenu()
   const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
   const items: HTMLButtonElement[] = []
@@ -61,7 +66,7 @@ export function openMenu(at: HTMLElement | { x: number; y: number }, entries: Me
     items.push(b)
     el.append(b)
   }
-  document.body.append(el)
+  ;(opts.parent ?? document.body).append(el)
 
   // position: below the anchor or at the point, kept inside the window
   const r = at instanceof HTMLElement ? at.getBoundingClientRect() : { left: at.x, bottom: at.y, top: at.y, right: at.x }

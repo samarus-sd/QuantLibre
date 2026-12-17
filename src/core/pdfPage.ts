@@ -306,7 +306,7 @@ function clipLoopToBox(loop: readonly Pt[], b: Box): Pt[] {
 }
 
 // ---------------------------------------------------------------------------------------------- layers
-const INVALID_LAYER_CHARS = /[<>/\\":;?*|=,`]/g
+export const INVALID_LAYER_CHARS = /[<>/\\":;?*|=,`]/g
 const key = (name: string) => name.trim().toUpperCase()
 
 interface OcState {

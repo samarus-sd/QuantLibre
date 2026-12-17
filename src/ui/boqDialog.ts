@@ -13,6 +13,7 @@ import { t } from '../i18n'
 import { modal } from './dialogs'
 import { download, h, replace, safeFileName } from './dom'
 import { icon } from './icons'
+import { closeMenu, openMenu } from './menu'
 
 export interface BoqDeps {
   store: ProjectStore
@@ -111,7 +112,7 @@ export function boqDialog(d: BoqDeps): void {
           return r ? `${r.code ? r.code + ' ' : ''}${firstLine(r.description)}` : '?'
         })()
       : link?.groupId
-        ? `▣ ${groupName(p.groups.find(g => g.id === link.groupId) ?? { name: '?', kind: 'area' })}`
+        ? groupName(p.groups.find(g => g.id === link.groupId) ?? { name: '?', kind: 'area' })
         : ''
     const btn = h('button', { type: 'button', class: 'linklike boq-target' + (link ? '' : ' muted'), disabled: ro() }, label || t('boq.link.none'))
     btn.addEventListener('click', () => {
@@ -135,8 +136,13 @@ export function boqDialog(d: BoqDeps): void {
     return btn
   }
 
-  const colSelect = (b: BoqTemplate, sheet: SheetData, field: 'codeCol' | 'descCol' | 'qtyCol' | 'rateCol', optional: boolean) => {
+  /** A column of the sheet: its letter and, when the sheet has a header row, the caption in it ("C — Qty"). */
+  const colSelect = (b: BoqTemplate, sheet: SheetData, field: 'codeCol' | 'descCol' | 'qtyCol' | 'rateCol', optional: boolean, headerRow?: number) => {
     const cols = [...new Set([...sheet.cols, b[field] ?? ''])].filter(Boolean).sort((a, c) => colIndex(a) - colIndex(c))
+    const caption = (c: string) => {
+      const text = headerRow ? sheet.rows.get(headerRow)?.get(c)?.text?.trim() : ''
+      return text ? `${c} — ${text.length > 40 ? text.slice(0, 39) + '…' : text}` : c
+    }
     return h(
       'select',
       { disabled: ro(), onchange: (e: Event) => {
@@ -145,101 +151,139 @@ export function boqDialog(d: BoqDeps): void {
         void render()
       } },
       optional ? h('option', { value: '' }, '—') : null,
-      ...cols.map(c => h('option', { value: c, selected: b[field] === c }, c))
+      ...cols.map(c => h('option', { value: c, selected: b[field] === c }, caption(c)))
     )
   }
+
+  const section = (title: string, ...children: (Node | null)[]) => h('section', { class: 'pd-sec' }, h('h4', null, title), ...children)
+  const field = (label: string, control: Node) => h('label', { class: 'pd-field' }, h('span', { class: 'pd-label' }, label), control)
+  // the footer: what the file holds and how much is linked, the saving
+  const stats = h('span', { class: 'pd-foot-note' })
+  const saveBtn = h('button', { type: 'button', class: 'btn primary', hidden: true }, t('boq.save'))
+  saveBtn.addEventListener('click', () => {
+    const b = d.store.project.boqs?.find(x => x.id === current)
+    if (b) void save(b)
+  })
+  const fileMenu = (at: HTMLElement, b: BoqTemplate | undefined) =>
+    openMenu(
+      at,
+      [
+        { label: t('boq.open'), icon: 'import', disabled: ro(), run: () => fileInput.click() },
+        ...(b ? ['sep' as const, { label: t('boq.remove'), icon: 'trash' as const, danger: true, disabled: ro(), run: () => {
+          d.store.removeBoq(b.id)
+          void render()
+        } }] : [])
+      ],
+      { parent: dlg }
+    )
 
   const render = async () => {
     const p = d.store.project
     const list = p.boqs ?? []
     if (current && !list.some(b => b.id === current)) current = list[0]?.id
     const b = list.find(x => x.id === current)
-    const head = h(
-      'div',
-      { class: 'row wrap boq-head' },
-      list.length
-        ? h('select', { onchange: (e: Event) => {
-            current = (e.target as HTMLSelectElement).value
-            void render()
-          } }, ...list.map(x => h('option', { value: x.id, selected: x.id === current }, x.name)))
-        : null,
-      h('button', { type: 'button', class: 'btn small', disabled: ro(), onclick: () => fileInput.click() }, icon('import', 'ico xs'), t('boq.open')),
-      b ? h('button', { type: 'button', class: 'btn small primary', onclick: () => void save(b) }, icon('xlsx', 'ico xs'), t('boq.save')) : null,
-      b
-        ? h('button', { type: 'button', class: 'btn small danger', disabled: ro(), onclick: () => {
-            d.store.removeBoq(b.id)
-            void render()
-          } }, icon('trash', 'ico xs'), t('boq.remove'))
-        : null,
-      fileInput
-    )
-    if (!b) return replace(box, h('p', { class: 'muted small' }, t('boq.intro')), head)
+    saveBtn.hidden = !b
+    stats.textContent = ''
+    if (!b) {
+      return replace(
+        box,
+        h('div', { class: 'pd-wide' }, h('p', { class: 'pd-note boq-intro' }, t('boq.intro')), h('button', { type: 'button', class: 'btn', disabled: ro(), onclick: () => fileInput.click() }, icon('import', 'ico xs'), t('boq.open')), fileInput)
+      )
+    }
+    const more = h('button', { type: 'button', class: 'btn pd-icon-btn', 'aria-label': t('boq.more'), dataset: { tip: t('boq.more') } }, icon('more', 'ico sm'))
+    more.addEventListener('click', () => fileMenu(more, b))
+    const fileSel = h('select', { onchange: (e: Event) => {
+      current = (e.target as HTMLSelectElement).value
+      void render()
+    } }, ...list.map(x => h('option', { value: x.id, selected: x.id === current }, x.name)))
+    const fileRow = field(t('boq.file'), h('div', { class: 'pd-inline' }, fileSel, more, fileInput))
     const book = await bookOf(b)
-    if (!book) return replace(box, head, h('p', { class: 'warn' }, t('boq.err.noFile', { name: b.name })))
-    if (!book.sheets.some(s => s.name === b.sheet)) return replace(box, head, h('p', { class: 'warn' }, t('boq.err.sheetGone', { sheet: b.sheet })))
+    const problem = !book ? t('boq.err.noFile', { name: b.name }) : !book.sheets.some(s => s.name === b.sheet) ? t('boq.err.sheetGone', { sheet: b.sheet }) : ''
+    if (!book || problem) return replace(box, h('div', { class: 'pd-wide' }, section(t('boq.section.file'), fileRow), h('p', { class: 'warntext' }, problem)))
     const sheet = readSheet(book, b.sheet)
     const g = guessColumns(sheet)
-    const rows = boqRows(sheet, b, g.cols.qtyCol === b.qtyCol ? g.headerRow : 0)
+    const headerRow = g.cols.qtyCol === b.qtyCol ? g.headerRow : 0
+    const rows = boqRows(sheet, b, headerRow)
     const calc = d.calc()
     const q = filter.trim().toLowerCase()
     const shown = rows.filter(r => !q || r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)).slice(0, 2000)
-    const linked = b.links.length
+    stats.textContent = `${t('boq.stats', { rows: rows.length, linked: b.links.length })}${sheet.cut ? ' ' + t('boq.cut') : ''} ${t('boq.onlyQty')}`
+    const sheetSel = h('select', { disabled: ro(), onchange: (e: Event) => {
+      d.store.updateBoq(b.id, { sheet: (e.target as HTMLSelectElement).value })
+      void render()
+    } }, ...book.sheets.map(s => h('option', { value: s.name, selected: s.name === b.sheet }, s.name)))
+    const match = h('button', { type: 'button', class: 'btn', disabled: ro(), dataset: { tip: t('boq.match.tip') }, onclick: () => {
+      const before = b.links.length
+      d.store.setBoqLinks(b.id, autoLinks(d.store.project, rows, b.links))
+      d.status(t('boq.matched', { n: (d.store.project.boqs?.find(x => x.id === b.id)?.links.length ?? before) - before }))
+      void render()
+    } }, icon('link', 'ico xs'), t('boq.match'))
     replace(
       box,
-      head,
       h(
         'div',
-        { class: 'row wrap boq-cols' },
-        h('label', { class: 'row' }, t('boq.sheet'), h('select', { disabled: ro(), onchange: (e: Event) => {
-          d.store.updateBoq(b.id, { sheet: (e.target as HTMLSelectElement).value })
-          void render()
-        } }, ...book.sheets.map(s => h('option', { value: s.name, selected: s.name === b.sheet }, s.name)))),
-        h('label', { class: 'row' }, t('wb.col.code'), colSelect(b, sheet, 'codeCol', true)),
-        h('label', { class: 'row' }, t('wb.col.description'), colSelect(b, sheet, 'descCol', true)),
-        h('label', { class: 'row' }, t('wb.col.qty'), colSelect(b, sheet, 'qtyCol', false)),
-        h('button', { type: 'button', class: 'btn small', disabled: ro(), dataset: { tip: t('boq.match.tip') }, onclick: () => {
-          const before = b.links.length
-          d.store.setBoqLinks(b.id, autoLinks(d.store.project, rows, b.links))
-          d.status(t('boq.matched', { n: (d.store.project.boqs?.find(x => x.id === b.id)?.links.length ?? before) - before }))
-          void render()
-        } }, icon('link', 'ico xs'), t('boq.match'))
-      ),
-      h('p', { class: 'muted small' }, t('boq.stats', { rows: rows.length, linked }), sheet.cut ? ' ' + t('boq.cut') : ''),
-      h('input', { type: 'search', class: 'wb-search', placeholder: t('boq.search'), value: filter, oninput: (e: Event) => {
-        filter = (e.target as HTMLInputElement).value
-        void render().then(() => box.querySelector<HTMLInputElement>('input[type=search]')?.focus())
-      } }),
-      h(
-        'div',
-        { class: 'tablewrap boq-wrap' },
+        { class: 'pd-cols' },
+        h('div', { class: 'pd-col' }, section(t('boq.section.file'), fileRow, field(t('boq.sheet'), sheetSel))),
         h(
-          'table',
-          { class: 'boq-table' },
-          h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, t('wb.col.code')), h('th', null, t('wb.col.description')), h('th', { class: 'num' }, t('boq.inFile')), h('th', null, t('boq.link')), h('th', { class: 'num' }, t('boq.value')))),
+          'div',
+          { class: 'pd-col' },
+          section(
+            t('boq.section.columns'),
+            field(t('wb.col.code'), colSelect(b, sheet, 'codeCol', true, headerRow)),
+            field(t('wb.col.description'), colSelect(b, sheet, 'descCol', true, headerRow)),
+            field(t('wb.col.qty'), colSelect(b, sheet, 'qtyCol', false, headerRow))
+          )
+        )
+      ),
+      h(
+        'div',
+        { class: 'pd-wide boq-rows' },
+        h(
+          'div',
+          { class: 'boq-tools' },
+          h('input', { type: 'search', class: 'boq-search', placeholder: t('boq.search'), value: filter, oninput: (e: Event) => {
+            filter = (e.target as HTMLInputElement).value
+            void render().then(() => box.querySelector<HTMLInputElement>('input[type=search]')?.focus())
+          } }),
+          match
+        ),
+        h(
+          'div',
+          { class: 'tablewrap boq-wrap' },
           h(
-            'tbody',
-            null,
-            ...shown.map(r => {
-              const link = b.links.find(l => l.row === r.row)
-              const v = link ? linkValue(p, calc, link) : undefined
-              return h(
-                'tr',
-                { class: link ? 'on' : '' },
-                h('td', { class: 'muted' }, String(r.row)),
-                h('td', null, r.code),
-                h('td', { class: 'desc' }, r.description),
-                h('td', { class: 'num' + (r.qty?.formula ? ' muted' : '') }, r.qty?.formula ? 'ƒ' : (r.qty?.text ?? '')),
-                h('td', null, targetCell(b, r.row)),
-                h('td', { class: 'num' }, link ? (v === undefined ? t('wb.error') : fmt(v, 3)) : '')
-              )
-            })
+            'table',
+            { class: 'boq-table' },
+            h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, t('wb.col.code')), h('th', null, t('wb.col.description')), h('th', { class: 'num' }, t('boq.inFile')), h('th', null, t('boq.link')), h('th', { class: 'num' }, t('boq.value')))),
+            h(
+              'tbody',
+              null,
+              ...shown.map(r => {
+                const link = b.links.find(l => l.row === r.row)
+                const v = link ? linkValue(p, calc, link) : undefined
+                return h(
+                  'tr',
+                  { class: link ? 'on' : '' },
+                  h('td', { class: 'muted' }, String(r.row)),
+                  h('td', null, r.code),
+                  h('td', { class: 'desc' }, r.description),
+                  h('td', { class: 'num' + (r.qty?.formula || !r.qty?.text ? ' muted' : '') }, r.qty?.formula ? 'ƒ' : (r.qty?.text || '—')),
+                  h('td', null, targetCell(b, r.row)),
+                  h('td', { class: 'num' + (link ? '' : ' muted') }, link ? (v === undefined ? t('wb.error') : fmt(v, 3)) : '—')
+                )
+              })
+            )
           )
         )
       )
     )
   }
   void render()
-  const dlg = modal(t('boq.title'), [box], () => undefined, t('cmd.close'), false)
-  dlg.classList.add('wide', 'xwide')
+  const dlg = modal(t('boq.title'), [box], () => closeMenu(), t('cmd.close'), false)
+  dlg.classList.add('print-dialog', 'boq-dialog')
+  // Close stays the plain button; saving the filled file is the main action
+  const buttons = dlg.querySelector('.dlg-buttons')
+  buttons?.querySelector('.btn.primary')?.classList.remove('primary')
+  buttons?.prepend(stats)
+  buttons?.append(saveBtn)
   dlg.showModal()
 }

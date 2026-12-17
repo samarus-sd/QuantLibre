@@ -43,6 +43,8 @@ import { cutShape, overlapsWithArea, type Shape, shapeArea, unionShapes } from '
 import { cutoutsTake, isDim, lineShapes, netAreaRaw, normDim } from './derived'
 import { type Clip, moveClip } from './clipboard'
 import type { Template, TemplateGroup } from './templates'
+import { readPrintTemplate, STANDARD_TEMPLATE_ID } from './printTemplate'
+import type { PrintTemplate } from './model'
 import { toProjectUnits } from './units'
 import { t } from '../i18n'
 import { drawingTitle, groupName, scaleRegionName } from './names'
@@ -1216,18 +1218,29 @@ export class ProjectStore {
    * Add what a template has and the project has not: zone categories (by name) and their zones, groups (by
    * folder path, name and kind) with their folders. Nothing is changed or removed. One undo step.
    */
+  /**
+   * Which groups of a template would be added: those the project has not got yet (same kind, name and
+   * folder path, case ignored); a group listed twice (two templates at once, a repeated CSV row) once.
+   */
+  newTemplateGroups(groups: Template['groups']): Set<number> {
+    const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+    const seen = new Set<string>()
+    const res = new Set<number>()
+    groups.forEach((tg, i) => {
+      const path = tg.folder.map(s => s.trim()).filter(Boolean)
+      const key = JSON.stringify([tg.kind, tg.name.trim().toLowerCase(), path.map(s => s.toLowerCase())])
+      if (seen.has(key)) return
+      seen.add(key)
+      if (!this._p.groups.some(g => g.kind === tg.kind && same(groupName(g), tg.name) && samePath(this._p, g.parentId, path))) res.add(i)
+    })
+    return res
+  }
+
   applyTemplate(tpl: Pick<Template, 'name' | 'groups' | 'zoneCategories'>): { groups: number; categories: number; zones: number } {
     const res = { groups: 0, categories: 0, zones: 0 }
     const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
-    // a group the template lists twice (two templates at once, a repeated CSV row) is added once
-    const seen = new Set<string>()
-    const groupsToAdd = tpl.groups.filter(tg => {
-      const path = tg.folder.map(s => s.trim()).filter(Boolean)
-      const key = JSON.stringify([tg.kind, tg.name.trim().toLowerCase(), path.map(s => s.toLowerCase())])
-      if (seen.has(key)) return false
-      seen.add(key)
-      return !this._p.groups.some(g => g.kind === tg.kind && same(groupName(g), tg.name) && samePath(this._p, g.parentId, path))
-    })
+    const fresh = this.newTemplateGroups(tpl.groups)
+    const groupsToAdd = tpl.groups.filter((_, i) => fresh.has(i))
     this.batch(t('hist.template', { name: tpl.name }), () => {
       for (const tc of tpl.zoneCategories) {
         let cat = this._p.zoneCategories.find(c => same(zoneCatName(c), tc.name))
@@ -2472,6 +2485,35 @@ export class ProjectStore {
     this.apply(t('hist.boqRemove', { name: cur.name }), p => {
       p.boqs = p.boqs!.filter(b => b.id !== id)
       if (!p.boqs.length) delete p.boqs
+    })
+  }
+
+  // ------------------------------------------------------------------ print templates
+  /**
+   * Add a print template, or replace the one with its id (checked and its numbers kept in their limits, as if
+   * read from a file). Returns the stored template.
+   */
+  savePrintTemplate(tpl: PrintTemplate): PrintTemplate {
+    const rec = readPrintTemplate(JSON.parse(JSON.stringify(tpl)), 'printTemplate', (path, what) => {
+      throw new Error(`${path}: ${what}`)
+    })
+    if (rec.id === STANDARD_TEMPLATE_ID) throw new Error('printTemplate.id')
+    const exists = this._p.printTemplates?.some(x => x.id === rec.id)
+    this.apply(t(exists ? 'hist.printTplEdit' : 'hist.printTplAdd', { name: rec.name }), p => {
+      const list = (p.printTemplates ??= [])
+      const i = list.findIndex(x => x.id === rec.id)
+      if (i >= 0) list[i] = rec
+      else list.push(rec)
+    })
+    return rec
+  }
+
+  removePrintTemplate(id: string): void {
+    const cur = this._p.printTemplates?.find(x => x.id === id)
+    if (!cur) return
+    this.apply(t('hist.printTplRemove', { name: cur.name }), p => {
+      p.printTemplates = p.printTemplates!.filter(x => x.id !== id)
+      if (!p.printTemplates.length) delete p.printTemplates
     })
   }
 }

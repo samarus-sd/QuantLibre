@@ -4,7 +4,7 @@ import type { Project } from '../core/model'
 import { type CheckIssue, type CheckSeverity } from '../core/checks'
 import { formulaErrorText } from '../core/project'
 import { firstLine } from '../core/workbook'
-import { drawingTitle, groupName, scaleRegionName, zoneCategoryName } from '../core/names'
+import { drawingTitle, groupName, scaleRegionName, sheetName, zoneCategoryName } from '../core/names'
 import { t } from '../i18n'
 import { h, replace } from './dom'
 import { icon, type IconName } from './icons'
@@ -29,10 +29,10 @@ export function issueText(p: Readonly<Project>, i: CheckIssue): string {
   const n = i.lineIds?.length ?? 0
   switch (i.kind) {
     case 'scaleUnchecked':
-      return t('chk.scaleUnchecked', { drawing, sheet: i.layoutName ?? '', n })
+      return t('chk.scaleUnchecked', { drawing, sheet: sheetName(i.layoutName ?? ''), n })
     case 'notToScale': {
       const r = p.scaleRegions?.find(x => x.id === i.regionId)
-      return t('chk.notToScale', { region: r ? scaleRegionName(r) : '', drawing, sheet: i.layoutName ?? '', n })
+      return t('chk.notToScale', { region: r ? scaleRegionName(r) : '', drawing, sheet: sheetName(i.layoutName ?? ''), n })
     }
     case 'invalid':
       return t('chk.invalid', { drawing, n })
@@ -79,7 +79,9 @@ export function renderChecks(box: HTMLElement, d: ChecksDeps): void {
     h(
       'p',
       { class: 'chk-sum muted small' },
-      t('chk.summary', { e: counts.error, w: counts.warning, i: counts.info })
+      t('chk.summary', {
+        counts: [counts.error ? t('chk.count.error', { n: counts.error }) : '', counts.warning ? t('chk.count.warning', { n: counts.warning }) : '', counts.info ? t('chk.count.info', { n: counts.info }) : ''].filter(Boolean).join(', ')
+      })
     ),
     h(
       'ul',

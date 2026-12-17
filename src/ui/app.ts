@@ -27,7 +27,7 @@ import {
   type SavedView,
   type ZoneCategory
 } from '../core/model'
-import { drawingTitle, groupName, projectName, scaleRegionName, zoneCategoryName } from '../core/names'
+import { drawingTitle, groupName, projectName, scaleRegionName, sheetName, zoneCategoryName } from '../core/names'
 import { newId } from '../core/ids'
 import { totalsDialog } from './totalsDialog'
 import { editHandles, handleAt, handleAtRings, type HandleHit, isEditable, lineRings, minPoints } from '../app/edit'
@@ -38,20 +38,20 @@ import { factorOf, parseMultiplier, quantityOf } from '../core/multiplier'
 import { ProjectLock } from '../storage/projectLock'
 import { buildTree, folderPathText, type TreeNode, wouldCycle } from '../core/tree'
 import { compareDigests, diffByGeometry, type DrawingDigest, insertsOfXref, LOW_HANDLE_MATCH, nextRevisionLabel, reviewByXref, reviewLines, sheetMap, sheetTolerance, xrefBaseName, xrefChangesIn, type XrefInsert } from '../core/revisions'
-import { fmt, fmtInput, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
+import { fmt, fmtFixed, fmtInput, insUnitsName, isKnownInsUnits, metresPerUnitFromInsUnits, roundQty, type Rounding, ROUNDINGS } from '../core/units'
 import { CadError, type CadEngine, type CadFont, type CadLayer, type CadLayerNode, type ComparisonDisplay, DEFAULT_SNAP_MODES, type EngineNotice, SNAP_MODES, type SnapMode, type XrefRef } from '../cad/engine'
 import { Overlay } from '../app/overlay'
 import { type MeasureMode, type RevisionView, Session, type SessionState } from '../app/session'
 import { calibrateTool, checkScaleTool, countSameTool, layerPickTool, manualTool, measureTool, refreshHover, type RegionScaleChoice, scaleRegionTool, type Sheet, targetRegionNext, type ToolContext, ToolManager, zoomWindowTool } from '../app/tools'
-import { mpuText, regionScaleText } from '../app/scaleText'
-import type { ScaleCheck, ScaleRegion } from '../core/model'
+import { mpuText, regionScaleText, significant } from '../app/scaleText'
+import type { Release, ScaleCheck, ScaleRegion } from '../core/model'
 import type { SheetFilter } from '../app/session'
 import { regionCheck, regionScaleTrust, sameScale, type ScaleTrust, type SheetScaleStatus, sheetCheck, sheetScaleStatus, totalChanges, type ValueChange, valueChanges } from '../core/scaleCheck'
-import { decimalSeparator, detectLocale, getLocale, intlLocale, isLocale, LOCALES, type MessageKey, onLocaleChange, setLocale, t } from '../i18n'
+import { decimalSeparator, detectLocale, engineTexts, getLocale, intlLocale, isLocale, LOCALES, type MessageKey, onLocaleChange, setLocale, t } from '../i18n'
 import { buildPackage, PACKAGE_EXT, readPackage } from '../core/package'
 import { autosaver, LocalStore, sha256Hex, sheetViewsKey } from '../storage/localStore'
 import { type Command, Commands, installTooltips } from './commands'
-import { askColor, askNumber, askText, confirmDlg, infoDlg, modal } from './dialogs'
+import { askColor, askText, askValue, confirmDlg, confirmRows, fieldRow, infoDlg, infoRow, modal, type PickItem, pickList, valueDialog } from './dialogs'
 import { askManual } from './manualDialog'
 import { isPlainManual, manualText } from '../core/manualInput'
 import { type AddCandidate, type AddChoice, addDrawingsDialog, otherVersionDialog, pickFolderFiles } from './drawingDialogs'
@@ -75,6 +75,7 @@ import { groupFormulaDialog, variablesDialog } from './formulaDialogs'
 import { issueText, renderChecks } from './checks'
 import { boqDialog } from './boqDialog'
 import { printDialog } from './printDialog'
+import { templateFiles } from '../core/printTemplate'
 import { reportDialog } from './reportDialog'
 import { errorLogDialog } from './errorLogDialog'
 import { ErrorLog, type LogArea } from '../app/errorLog'
@@ -86,7 +87,7 @@ import { installRibbonFit, ribbonButton, ribbonGroup } from './ribbon'
 import { cutoutTool, pasteTool, pointTool, requestPoint, roomTool, rulerTool, setPasteSource, workAreaTool } from '../app/tools'
 import type { XrefFileSource } from '../cad/engine'
 
-export const APP_VERSION = '0.2.0'
+export const APP_VERSION = '0.3.0'
 /** The demo project, in `public/demo/` (made outside the repository from the demo drawings). */
 const DEMO_PACKAGE = 'demo-office.quantlibre'
 /** Complete source code of the application (GPL: shown next to the application in About). */
@@ -300,7 +301,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     session,
     status,
     hint,
-    askNumber,
+    askValue,
+    confirmRows,
     askManual,
     confirm: confirmDlg,
     changeScale,
@@ -1124,21 +1126,89 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   }
 
   function openPrint() {
+    const linesOf = (drawingId: string, layoutId: string) => {
+      const f = session.state.zoneFilter
+      return store.project.lines.filter(l => l.drawingId === drawingId && l.layoutId === layoutId && matchesZones(l, f))
+    }
     printDialog({
       engine,
       project: () => store.project,
       sheet,
-      lines: () => {
-        const s = session.state
-        return store.project.lines.filter(l => l.drawingId === s.drawingId && l.layoutId === s.layoutId && matchesZones(l, s.zoneFilter))
+      lines: () => linesOf(session.state.drawingId ?? '', session.state.layoutId ?? ''),
+      linesOf: s => linesOf(s.drawingId, s.layoutId),
+      sheets: () => {
+        // the open drawing's sheets, then the other sheets that have measurements (in the drawings' order)
+        const open = session.state.drawingId
+        const out: (Sheet & { drawing: string })[] = []
+        const seen = new Set<string>()
+        const add = (drawingId: string, layoutId: string, layoutName: string) => {
+          const d = store.drawing(drawingId)
+          const key = `${drawingId}\n${layoutId}`
+          if (!d || seen.has(key)) return
+          seen.add(key)
+          out.push({ drawingId, layoutId, layoutName, drawing: drawingTitle(d) })
+        }
+        if (open && engine.isOpen) for (const l of engine.layouts()) add(open, l.id, l.name)
+        const order = new Map(store.project.drawings.map((d, i) => [d.id, i]))
+        const others = store.project.lines.filter(l => l.drawingId !== open && order.has(l.drawingId))
+        others.sort((a, b) => order.get(a.drawingId)! - order.get(b.drawingId)!)
+        for (const l of others) add(l.drawingId, l.layoutId, l.layoutName)
+        return out
       },
+      activate: async s => {
+        try {
+          if (session.state.drawingId !== s.drawingId || !engine.isOpen) await openDrawing(s.drawingId, s.layoutId, false)
+          else if (engine.activeLayoutId() !== s.layoutId) await showSheet(s.layoutId)
+        } catch {
+          return false
+        }
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+        const now = sheet()
+        return !!now && now.drawingId === s.drawingId && now.layoutId === s.layoutId
+      },
+      keepShown: () => {
+        // printing other sheets opens their drawings, in their current revision: what was shown comes back as it was
+        const s = session.state
+        const drawingId = s.drawingId
+        const layoutId = s.layoutId
+        const revisionId = s.viewingRevisionId
+        const compared = !!comparison && comparison.drawingId === drawingId
+        const box = engine.isOpen ? engine.viewBox?.() : undefined
+        return async () => {
+          const d = drawingId ? store.drawing(drawingId) : undefined
+          if (!d || !layoutId) return
+          try {
+            const now = session.state
+            if (now.drawingId !== d.id || now.viewingRevisionId !== revisionId || !engine.isOpen) {
+              const rev = revisionId ? store.revisionsOf(d).find(r => r.id === revisionId) : undefined
+              if (rev) await viewRevision(d, rev)
+              else await openDrawing(d.id, layoutId, false)
+            }
+            if (engine.isOpen && engine.activeLayoutId() !== layoutId) await showSheet(layoutId)
+            if (box) engine.setViewBox?.(box)
+            if (compared && !session.state.overlayRevision && session.state.drawingId === d.id) await toggleOverlay()
+          } catch (e) {
+            logError('drawing', errorText(e), e)
+          }
+        }
+      },
+      viewingRevision: () => session.state.viewingRevisionId,
+      readOnly: () => store.readOnly,
       labels: () => labels,
+      saveTemplate: tpl => store.savePrintTemplate(tpl),
+      removeTemplate: id => store.removePrintTemplate(id),
+      putFile: async (name, data) => {
+        const rec = await local.putFile(name, data)
+        return { id: rec.id, size: rec.size }
+      },
+      getFile: async id => (await local.getFile(id))?.data,
+      renderPdfPage: async (data, page, widthPx) => (await import('../cad/pdfium/client')).renderPdfPage(data, page, widthPx),
       status,
       log: (msg, detail) => logError('export', msg, detail),
       busy: async (msg, fn) => {
         setBusy(msg)
         try {
-          return await fn()
+          return await fn(m => setBusy(m))
         } finally {
           setBusy(undefined)
         }
@@ -1229,7 +1299,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   status(t('app.engineStarting'))
   await engine.init($('#cad'))
   engine.setSnapModes(snapModes)
-  engine.setUiLocale?.(LOCALES[getLocale()].cad)
+  engine.setUiLocale?.(LOCALES[getLocale()].cad, engineTexts())
   /** Metres per drawing unit at a point: of the scale region there, or of the sheet (cursor coordinates, coordinate box). */
   function metresPerUnitAt(p?: Pt): number {
     const sh = sheet()
@@ -1757,23 +1827,34 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const saved = readLs<PackageContent>('quantlibre.packageContent')
     let what: PackageContent = saved === 'none' || saved === 'all' ? saved : 'current'
     if (what === 'all' && !hasOld) what = 'current'
-    const option = (v: PackageContent, label: string, tip: string) => {
+    const option = (v: PackageContent, label: string, tip: string, size?: string) => {
       const r = h('input', { type: 'radio', name: 'pkgwhat', value: v, checked: what === v })
       r.addEventListener('change', () => (what = v))
-      return h('label', { class: 'radiorow' }, r, h('span', null, h('b', null, label), h('span', { class: 'muted' }, ` — ${tip}`)))
+      return h(
+        'label',
+        { class: 'pd-check described pkg-opt' },
+        r,
+        h('span', null, h('span', { class: 'pkg-opt-head' }, h('span', null, label), size ? h('span', { class: 'muted' }, t('pkg.dlg.size', { mb: size })) : null), h('span', { class: 'pd-check-note' }, tip))
+      )
     }
     const ok = await new Promise<boolean>(resolve => {
       const dlg = modal(
         t('pkg.dlg.title'),
         [
-          h('p', { class: 'muted' }, t('pkg.dlg.intro')),
-          option('none', t('pkg.dlg.none'), t('pkg.dlg.none.tip')),
-          option('current', t('pkg.dlg.current', { mb: mb('current') }), t('pkg.dlg.current.tip')),
-          hasOld ? option('all', t('pkg.dlg.all', { mb: mb('all') }), t('pkg.dlg.all.tip')) : null
-        ].filter(Boolean) as Node[],
+          h('div', { class: 'pd-wide' }, h('p', { class: 'pd-note' }, t('pkg.dlg.intro'))),
+          h(
+            'section',
+            { class: 'pd-sec pd-wide' },
+            h('h4', null, t('pkg.dlg.drawings')),
+            option('none', t('pkg.dlg.none'), t('pkg.dlg.none.tip')),
+            option('current', t('pkg.dlg.current'), t('pkg.dlg.current.tip'), mb('current')),
+            hasOld ? option('all', t('pkg.dlg.all'), t('pkg.dlg.all.tip'), mb('all')) : null
+          )
+        ],
         r => resolve(r),
         t('pkg.cmd.export')
       )
+      dlg.classList.add('print-dialog', 'report-dialog', 'pkg-dialog')
       dlg.showModal()
     })
     if (!ok) return
@@ -1781,7 +1862,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const ids = packageFiles(p, what)
     setBusy(t('pkg.building'))
     try {
-      const files: { sha256: string; name: string; data: Uint8Array; kind?: 'drawing' | 'boq' }[] = []
+      const files: { sha256: string; name: string; data: Uint8Array; kind?: 'drawing' | 'boq' | 'print' }[] = []
       const missing: string[] = []
       for (const [id, { name }] of ids) {
         const f = await local.getFile(id)
@@ -1793,6 +1874,13 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         const f = await local.getFile(b.fileId)
         if (f) files.push({ sha256: b.fileId, name: b.name, data: new Uint8Array(f.data), kind: 'boq' })
         else missing.push(b.name)
+      }
+      // and the logos and blanks of the print templates
+      for (const tf of (p.printTemplates ?? []).flatMap(templateFiles)) {
+        if (files.some(x => x.sha256 === tf.fileId)) continue
+        const f = await local.getFile(tf.fileId)
+        if (f) files.push({ sha256: tf.fileId, name: tf.name, data: new Uint8Array(f.data), kind: 'print' })
+        else missing.push(tf.name)
       }
       const zip = buildPackage(projectToJson(p), files, quantitiesJson(p, `QuantLibre ${APP_VERSION}`))
       download(`${safeFileName(projectName(p))}${PACKAGE_EXT}`, new Blob([zip as Uint8Array<ArrayBuffer>], { type: 'application/zip' }))
@@ -2405,8 +2493,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   async function removeDrawing(d: DrawingRef) {
     const n = store.project.lines.filter(l => l.drawingId === d.id).length
     const name = drawingTitle(d)
-    const text = `${n ? t('dlg.removeDrawing.textLines', { name, n }) : t('dlg.removeDrawing.text', { name })} ${t('dlg.canUndo')}`
-    if (!(await confirmDlg(t('dlg.removeDrawing'), text, t('cmd.remove')))) return
+    const text = n ? t('dlg.removeDrawing.textLines', { name, n }) : t('dlg.removeDrawing.text', { name })
+    if (!(await confirmDlg(t('dlg.removeDrawing'), text, t('cmd.remove'), { danger: true, note: t('dlg.canUndo') }))) return
     if (session.state.drawingId === d.id) session.set({ drawingId: undefined, layoutId: undefined })
     store.removeDrawing(d.id)
     status(t('status.drawingRemoved', { name }), 'info', undoAction())
@@ -2441,8 +2529,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       tree === 'drawing'
         ? store.project.drawings.filter(d => d.folderId === f.id).length + store.project.drawingFolders.filter(x => x.parentId === f.id).length
         : store.project.groups.filter(g => g.parentId === f.id).length + store.project.groupFolders.filter(x => x.parentId === f.id).length
-    const text = `${inside ? t('dlg.deleteFolder.text', { name: f.name, n: inside }) : t('dlg.deleteFolder.empty', { name: f.name })} ${t('dlg.canUndo')}`
-    if (!(await confirmDlg(t('dlg.deleteFolder'), text, t('cmd.delete')))) return
+    const text = inside ? t('dlg.deleteFolder.text', { name: f.name, n: inside }) : t('dlg.deleteFolder.empty', { name: f.name })
+    if (!(await confirmDlg(t('dlg.deleteFolder'), text, t('cmd.delete'), { danger: true, note: t('dlg.canUndo') }))) return
     store.removeFolder(tree, f.id)
     status(t('status.folderDeleted', { name: f.name }), 'info', undoAction())
     if (tree === 'group' && session.state.activeGroupFolderId === f.id) session.set({ activeGroupFolderId: f.parentId })
@@ -2453,22 +2541,55 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   async function moveDialog(tree: FolderTree, refs: { folder?: string; item?: string }[], current: string | undefined) {
     const folders = store.folders(tree)
     const movingFolders = refs.map(r => r.folder).filter((x): x is string => !!x)
-    const options = [...folders]
-      .filter(f => !movingFolders.some(id => wouldCycle(folders, id, f.id)))
-      .map(f => ({ id: f.id, text: folderPathText(folders, f.id) }))
-      .sort((a, b) => a.text.localeCompare(b.text, undefined, { numeric: true }))
-    const sel = h('select', { size: Math.min(12, options.length + 1), class: 'movelist' }, h('option', { value: '' }, t('folder.rootItem')), ...options.map(o => h('option', { value: o.id, selected: o.id === current }, o.text)))
-    if (!current) sel.value = ''
-    const dlg = modal(t('dlg.moveTo'), [h('label', { class: 'field wide' }, t('dlg.moveTo.label'), sel)], ok => {
-      if (!ok) return
-      const n = store.moveToFolder(tree, refs, sel.value || undefined)
-      if (n) {
-        reveal(tree, sel.value || undefined)
-        status(t('status.moved', { n }))
+    // where the one thing moved lies now; several may lie in different folders
+    const here = (id: string | undefined) => (refs.length === 1 && id === current ? t('dlg.moveTo.here') : undefined)
+    const items: PickItem[] = [{ id: '', label: t('folder.rootItem'), depth: 0, icon: 'folder', note: here(undefined) }]
+    const walk = (nodes: TreeNode<never>[], depth: number) => {
+      for (const n of nodes) {
+        const f = n.folder
+        // a folder cannot go into itself or a folder inside it
+        if (!f || movingFolders.some(id => wouldCycle(folders, id, f.id))) continue
+        items.push({ id: f.id, label: f.name, depth, icon: 'folder', note: here(f.id) })
+        walk(n.children, depth + 1)
       }
-    })
+    }
+    walk(buildTree<never>(folders, [], () => undefined), 1)
+    const nameOf = (r: { folder?: string; item?: string }): string => {
+      if (r.folder) return folders.find(f => f.id === r.folder)?.name ?? ''
+      if (tree === 'drawing') {
+        const d = store.drawing(r.item)
+        return d ? drawingTitle(d) : ''
+      }
+      const g = store.group(r.item ?? '')
+      return g ? groupName(g) : ''
+    }
+    let dlg: HTMLDialogElement | undefined
+    const list = pickList(items, current ?? '', () => dlg?.querySelector<HTMLButtonElement>('button[type=submit]')?.click())
+    const body = h(
+      'div',
+      { class: 'pd-wide' },
+      infoRow(t('dlg.moveTo.what'), refs.length === 1 ? nameOf(refs[0]) : t('dlg.moveTo.count', { n: refs.length })),
+      h('div', { class: 'pd-field top' }, h('span', { class: 'pd-label' }, t('dlg.moveTo.label')), list.el)
+    )
+    dlg = valueDialog(
+      modal(
+        t('dlg.moveTo'),
+        [body],
+        ok => {
+          if (!ok) return
+          const target = list.value() || undefined
+          const n = store.moveToFolder(tree, refs, target)
+          if (n) {
+            reveal(tree, target)
+            status(t('status.moved', { n }))
+          }
+        },
+        t('dlg.moveTo.ok')
+      ),
+      'pick-dialog'
+    )
     dlg.showModal()
-    sel.focus()
+    list.el.focus()
   }
 
   function dropOnTree(tree: FolderTree, keys: string[], target: string | undefined) {
@@ -2562,8 +2683,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const items = keys.filter(k => k.startsWith('i:')).map(k => k.slice(2))
     const folders = keys.filter(k => k.startsWith('f:')).map(k => k.slice(2))
     const lines = tree === 'group' ? store.project.lines.filter(l => items.includes(l.groupId)).length : store.project.lines.filter(l => items.includes(l.drawingId)).length
-    const text = `${t(tree === 'group' ? 'dlg.deleteMany.groups' : 'dlg.deleteMany.drawings', { n: keys.length, lines })} ${t('dlg.canUndo')}`
-    if (!(await confirmDlg(t('dlg.deleteMany'), text, t('cmd.delete')))) return
+    const text = t(tree === 'group' ? 'dlg.deleteMany.groups' : 'dlg.deleteMany.drawings', { n: keys.length, lines })
+    if (!(await confirmDlg(t('dlg.deleteMany'), text, t('cmd.delete'), { danger: true, note: t('dlg.canUndo') }))) return
     await tools.stop()
     store.batch(t('hist.deleteMany', { n: keys.length }), () => {
       for (const id of items) tree === 'group' ? store.removeGroup(id) : store.removeDrawing(id)
@@ -2586,20 +2707,39 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   /** "Move to group…": groups of the same kind as the selected measurements. */
   async function moveLinesDialog(ids: string[]) {
     const lines = store.project.lines.filter(l => ids.includes(l.id))
-    const kinds = new Set(lines.map(l => store.group(l.groupId)?.kind))
-    const folders = store.project.groupFolders
-    const options = store.project.groups
-      .filter(g => kinds.has(g.kind) && !(lines.every(l => l.groupId === g.id)))
-      .map(g => ({ id: g.id, text: `${g.parentId ? `${folderPathText(folders, g.parentId)} \\ ` : ''}${groupName(g)} · ${t(`kind.${g.kind}`)}` }))
-      .sort((a, b) => a.text.localeCompare(b.text, undefined, { numeric: true }))
-    if (!options.length) return status(t('status.noTargetGroup'), 'warn')
-    const sel = h('select', { size: Math.min(12, options.length), class: 'movelist' }, ...options.map(o => h('option', { value: o.id }, o.text)))
-    sel.value = options[0].id
-    const dlg = modal(t('dlg.moveLines', { n: lines.length }), [h('label', { class: 'field wide' }, t('dlg.moveLines.label'), sel)], ok => {
-      if (ok && sel.value) moveLinesTo(ids, sel.value)
-    })
+    const kinds = [...new Set(lines.map(l => store.group(l.groupId)?.kind).filter((k): k is GroupKind => !!k))]
+    const eligible = store.project.groups.filter(g => kinds.includes(g.kind) && !lines.every(l => l.groupId === g.id))
+    if (!eligible.length) return status(t('status.noTargetGroup'), 'warn')
+    // the groups as in the tree: a folder is a heading over its groups, empty folders left out
+    const walk = (nodes: TreeNode<DimensionGroup>[], depth: number): PickItem[] =>
+      nodes.flatMap(n => {
+        if (n.item) return [{ id: n.item.id, label: groupName(n.item), depth, icon: KIND_ICON[n.item.kind] }]
+        const sub = walk(n.children, depth + 1)
+        return sub.length && n.folder ? [{ label: n.folder.name, depth, icon: 'folder' as const }, ...sub] : []
+      })
+    let dlg: HTMLDialogElement | undefined
+    const list = pickList(walk(buildTree(store.project.groupFolders, eligible, g => g.parentId), 0), undefined, () => dlg?.querySelector<HTMLButtonElement>('button[type=submit]')?.click())
+    const body = h(
+      'div',
+      { class: 'pd-wide' },
+      infoRow(t('dlg.selected'), `${t('dlg.selectedCount', { n: lines.length })} · ${kinds.map(k => t(`kind.${k}`)).join(', ')}`),
+      h('div', { class: 'pd-field top' }, h('span', { class: 'pd-label' }, t('dlg.moveLines.label')), list.el),
+      h('div', { class: 'pd-field' }, h('span'), h('p', { class: 'pd-note value-note' }, t('dlg.moveLines.note')))
+    )
+    dlg = valueDialog(
+      modal(
+        t('dlg.moveLines'),
+        [body],
+        ok => {
+          const target = list.value()
+          if (ok && target) moveLinesTo(ids, target)
+        },
+        t('dlg.moveLines.ok')
+      ),
+      'pick-dialog'
+    )
     dlg.showModal()
-    sel.focus()
+    list.el.focus()
   }
 
   /** The one selected measurement when it is manual. */
@@ -2613,8 +2753,16 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   async function editManual(l: MeasureLine) {
     const g = store.group(l.groupId)
     if (!g) return
-    const where = t(l.points.length ? 'dlg.manual.placed' : 'dlg.manual.notPlaced', { sheet: l.layoutName })
-    const a = await askManual({ title: t('dlg.manual.edit', { group: groupName(g) }), kind: g.kind, where, input: l.manual?.input ?? String(l.value), note: l.note })
+    const a = await askManual({
+      title: t('dlg.manual.edit'),
+      kind: g.kind,
+      group: groupName(g),
+      sheet: sheetName(l.layoutName),
+      placed: l.points.length > 0,
+      input: l.manual?.input ?? numText(l.value),
+      note: l.note,
+      okLabel: t('cmd.save')
+    })
     if (!a) return
     try {
       if (store.editManualLine(l.id, a.input, a.note)) status(t('hist.editManual', { name: groupName(g) }), 'info', undoAction())
@@ -2702,14 +2850,26 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   /** "Copy group": with its measurements or empty. */
   function duplicateGroupDialog(g: DimensionGroup) {
     const n = store.linesOf(g.id).length
-    const withLines = h('input', { type: 'checkbox', checked: n > 0, disabled: n === 0 })
-    const dlg = modal(t('dlg.duplicateGroup', { name: groupName(g) }), [h('label', { class: 'row' }, withLines, t('dlg.duplicateGroup.lines', { n }))], ok => {
-      if (!ok) return
-      const copy = store.duplicateGroup(g.id, withLines.checked)
-      if (!copy) return
-      session.set({ activeGroupId: copy.id, activeGroupFolderId: undefined, selectedLineIds: [], multiGroupIds: undefined })
-      status(t('status.groupCopied', { name: groupName(copy) }), 'info', undoAction())
-    })
+    const withLines = h('input', { type: 'checkbox', checked: n > 0 })
+    const content =
+      n > 0
+        ? h('label', { class: 'pd-check described' }, withLines, h('span', null, h('span', null, t('dlg.duplicateGroup.lines', { n })), h('span', { class: 'pd-check-note' }, t('dlg.duplicateGroup.note'))))
+        : h('p', { class: 'pd-note value-question' }, t('dlg.duplicateGroup.empty'))
+    const body = h('div', { class: 'pd-wide' }, infoRow(t('dlg.duplicateGroup.group'), groupName(g)), h('div', { class: 'pd-field top' }, h('span', { class: 'pd-label' }, t('dlg.duplicateGroup.content')), content))
+    const dlg = valueDialog(
+      modal(
+        t('dlg.duplicateGroup'),
+        [body],
+        ok => {
+          if (!ok) return
+          const copy = store.duplicateGroup(g.id, n > 0 && withLines.checked)
+          if (!copy) return
+          session.set({ activeGroupId: copy.id, activeGroupFolderId: undefined, selectedLineIds: [], multiGroupIds: undefined })
+          status(t('status.groupCopied', { name: groupName(copy) }), 'info', undoAction())
+        },
+        t('dlg.duplicateGroup.ok')
+      )
+    )
     dlg.showModal()
   }
 
@@ -2752,10 +2912,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         'tr',
         null,
         h('td', null, groupName(store.group(o.groupId)!)),
-        h('td', null, `${d ? drawingTitle(d) : '?'} / ${a?.layoutName ?? ''}`),
-        h('td', null, `#${num(o.a)} ↔ #${num(o.b)}`),
-        h('td', { class: 'num' }, `${fmt(o.area, 3)} ${t('unit.area')}`),
-        h('td', null, h('button', {
+        h('td', null, `${d ? drawingTitle(d) : '?'} / ${sheetName(a?.layoutName ?? '')}`),
+        h('td', null, t('dlg.overlaps.pair', { a: num(o.a), b: num(o.b) })),
+        h('td', { class: 'num' }, `${fmtFixed(o.area, 2)} ${t('unit.area')}`),
+        h('td', { class: 'num' }, h('button', {
           type: 'button',
           class: 'btn small',
           onclick: () => {
@@ -2768,8 +2928,26 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         }, t('cmd.show')))
       )
     })
-    const dlg = modal(t('dlg.overlaps', { n: list.length }), [h('p', { class: 'muted small' }, t('dlg.overlaps.text')), h('table', { class: 'kv overlaps' }, ...rows)], () => undefined, t('cmd.close'), false)
-    dlg.classList.add('wide')
+    const total = list.reduce((sum, o) => sum + o.area, 0)
+    const th = (k: MessageKey, num = false) => h('th', num ? { class: 'num' } : null, t(k))
+    const body = h(
+      'div',
+      { class: 'pd-wide' },
+      infoRow(t('dlg.overlaps.found'), t('dlg.overlaps.count', { n: list.length, area: `${fmtFixed(total, 2)} ${t('unit.area')}` })),
+      h('div', { class: 'pd-field' }, h('span'), h('p', { class: 'pd-note value-note' }, t('dlg.overlaps.text'))),
+      h(
+        'div',
+        { class: 'scwrap' },
+        h(
+          'table',
+          { class: 'sctable' },
+          h('thead', null, h('tr', null, th('dlg.scaleChange.group'), th('dlg.overlaps.where'), th('dlg.overlaps.rows'), th('dlg.overlaps.area', true), h('th'))),
+          h('tbody', null, ...rows)
+        )
+      ),
+      list.length > 500 ? h('p', { class: 'pd-note sc-more' }, t('dlg.scaleChange.more', { n: list.length - 500 })) : null
+    )
+    const dlg = valueDialog(modal(t('dlg.overlaps'), [body], () => undefined, t('cmd.close'), false), 'ov-dialog')
     dlg.showModal()
   }
   // the overlaps shown follow the edits (a cut-out, a moved point)
@@ -2817,13 +2995,52 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       if (f.size > 5 * 1048576) return status(t('csvGroups.tooBig'), 'warn')
       const r = parseGroupsCsv(await f.text())
       if (!r.groups.length) return status(t('csvGroups.none'), 'warn')
-      const errs = r.errors.slice(0, 20).map(e => t(`csvGroups.err.${e.reason}`, { row: e.row }))
+      const fresh = store.newTemplateGroups(r.groups)
+      const old = r.groups.length - fresh.size
+      const num = (v: number | undefined) => (v === undefined ? '' : fmtFixed(v, 3))
+      const table = h(
+        'table',
+        { class: 'sctable' },
+        h(
+          'thead',
+          null,
+          h('tr', null, h('th', null, t('csvGroups.col.folder')), h('th', null, t('csvGroups.col.group')), h('th', null, t('csvGroups.col.kind')), h('th', { class: 'num' }, t('csvGroups.col.height')), h('th', { class: 'num' }, t('csvGroups.col.width')), h('th'))
+        ),
+        h(
+          'tbody',
+          null,
+          ...r.groups.map((g, i) =>
+            h(
+              'tr',
+              { class: fresh.has(i) ? '' : 'muted' },
+              h('td', null, g.folder.join(' \\ ')),
+              h('td', null, g.name),
+              h('td', null, t(`kind.${g.kind}`)),
+              h('td', { class: 'num' }, num(g.height)),
+              h('td', { class: 'num' }, num(g.width)),
+              h('td', null, fresh.has(i) ? '' : t('csvGroups.exists'))
+            )
+          )
+        )
+      )
       const body: Node[] = [
-        h('p', null, t('csvGroups.read', { n: r.groups.length, name: f.name })),
-        h('ul', { class: 'small' }, ...r.groups.slice(0, 12).map(g => h('li', null, `${g.folder.length ? `${g.folder.join(' \\ ')} \\ ` : ''}${g.name} · ${t(`kind.${g.kind}`)}${g.height !== undefined ? ` · ${t('csvGroups.height', { value: fmt(g.height, 3) })}` : ''}${g.width !== undefined ? ` · ${t('csvGroups.width', { value: fmt(g.width, 3) })}` : ''}`)), ...(r.groups.length > 12 ? [h('li', { class: 'muted' }, '…')] : []))
+        infoRow(t('csvGroups.file'), f.name),
+        infoRow(t('csvGroups.readLabel'), [t('csvGroups.count', { n: r.groups.length }), old ? t('csvGroups.split', { fresh: fresh.size, old }) : ''].filter(Boolean).join(' · ')),
+        h('div', { class: 'scwrap csv-wrap' }, table)
       ]
-      if (errs.length) body.push(h('p', { class: 'warn small' }, t('csvGroups.skipped', { n: r.errors.length })), h('ul', { class: 'small muted' }, ...errs.map(e => h('li', null, e))))
+      if (r.errors.length)
+        body.push(
+          h(
+            'section',
+            { class: 'pd-sec csv-errors' },
+            h('h4', null, t('csvGroups.skippedTitle', { n: r.errors.length })),
+            ...r.errors.slice(0, 20).map(e => h('div', { class: 'pd-note' }, t(`csvGroups.err.${e.reason}`, { row: e.row }))),
+            r.errors.length > 20 ? h('div', { class: 'pd-note' }, '…') : null
+          )
+        )
+      body.push(h('p', { class: 'pd-note' }, t('csvGroups.note')))
       const dlg = modal(t('csvGroups.title'), body, ok => ok && applyTemplate({ name: f.name, groups: r.groups, zoneCategories: [] }), t('csvGroups.add'))
+      valueDialog(dlg, 'csv-dialog')
       dlg.showModal()
     })
     inp.click()
@@ -2910,15 +3127,38 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       const set = new Set(lines.map(f))
       return set.size === 1 && [...set][0] !== undefined ? numText([...set][0]!) : ''
     }
-    const height = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: common(l => l.height), placeholder: t('dlg.dims.groupPh') })
+    // the group's value, shown greyed in an empty field; "as the group" when the groups differ
+    const groupPh = (f: (g: DimensionGroup | undefined) => number | undefined) => {
+      const set = new Set(groups.map(f))
+      const v = set.size === 1 ? [...set][0] : undefined
+      return v !== undefined ? numText(v) : t('dlg.dims.groupPh')
+    }
+    const input = (value: string, placeholder: string) => h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value, placeholder, class: 'value-short' })
+    const height = input(common(l => l.height), groupPh(g => g?.height))
     const anyLength = groups.some(g => g?.kind === 'length')
-    const width = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: common(l => l.width), placeholder: t('dlg.dims.groupPh'), disabled: !anyLength })
+    const width = input(common(l => l.width), groupPh(g => g?.width))
     const h0 = height.value
     const w0 = width.value
-    const dlg = modal(t('dlg.dims', { n: lines.length }), [h('label', { class: 'field wide' }, t('col.height'), height), h('label', { class: 'field wide' }, t('col.width'), width), h('p', { class: 'muted small' }, t('dlg.dims.text'))], ok => {
-      if (!ok) return
-      setLineDims(ids, { height: height.value !== h0 ? height.value : undefined, width: width.value !== w0 && anyLength ? width.value : undefined })
-    })
+    const unit = t('unit.length')
+    const note = anyLength && groups.some(g => g?.kind !== 'length') ? `${t('dlg.dims.text')} ${t('dlg.dims.widthNote')}` : t('dlg.dims.text')
+    const body = h(
+      'div',
+      { class: 'pd-wide' },
+      infoRow(t('dlg.selected'), t('dlg.selectedCount', { n: lines.length })),
+      fieldRow(t('dlg.dims.height'), height, { unit, note: anyLength ? undefined : note }),
+      anyLength ? fieldRow(t('dlg.dims.width'), width, { unit, note }) : null
+    )
+    const dlg = valueDialog(
+      modal(
+        t('dlg.dims'),
+        [body],
+        ok => {
+          if (!ok) return
+          setLineDims(ids, { height: height.value !== h0 ? height.value : undefined, width: width.value !== w0 && anyLength ? width.value : undefined })
+        },
+        t('cmd.apply')
+      )
+    )
     dlg.showModal()
     height.focus()
   }
@@ -2977,20 +3217,35 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const cur = store.currentRevision(d)
     // a picture has no objects: no comparison, every measurement is to be checked; PDF pages are compared by geometry
     const comparable = kind !== 'image'
-    const label = h('input', { value: nextRevisionLabel(store.revisionsOf(d).map(r => r.label)), maxlength: '40' })
+    const label = h('input', { value: nextRevisionLabel(store.revisionsOf(d).map(r => r.label)), maxlength: '40', class: 'rev-label' })
     const note = h('input', { maxlength: '500', placeholder: t('rev.notePh') })
     const cmp = h('input', { type: 'checkbox', checked: true })
+    const field = (text: string, control: Node, cls = '') => h('label', { class: 'pd-field' + cls }, h('span', { class: 'pd-label' }, text), control)
     const ok = await new Promise<boolean>(resolve => {
       const dlg = modal(
         t('rev.dlg.title', { name: drawingTitle(d) }),
         [
-          h('p', { class: 'muted' }, t('rev.dlg.intro', { file: file.name, current: cur.label })),
-          h('div', { class: 'row', style: 'gap:12px;align-items:flex-end' }, h('label', { class: 'field' }, t('rev.dlg.label'), label), h('label', { class: 'field', style: 'flex:1' }, t('rev.dlg.note'), note)),
-          comparable ? h('label', { class: 'radiorow' }, cmp, h('span', null, t('rev.dlg.compare', { label: cur.label }))) : h('p', { class: 'muted small' }, t('rev.dlg.noCompare'))
+          h(
+            'div',
+            { class: 'pd-wide' },
+            h('div', { class: 'pd-field' }, h('span', { class: 'pd-label' }, t('rev.dlg.file')), h('span', { class: 'rev-file' }, file.name)),
+            field(t('rev.dlg.label'), label),
+            field(t('rev.dlg.note'), note),
+            h(
+              'div',
+              { class: 'pd-field top' },
+              h('span', { class: 'pd-label' }, t('rev.dlg.compareLabel')),
+              comparable
+                ? h('label', { class: 'pd-check described' }, cmp, h('span', null, h('span', null, t('rev.dlg.compare', { label: cur.label })), h('span', { class: 'pd-check-note' }, t('rev.dlg.compare.note'))))
+                : h('p', { class: 'pd-note rev-nocompare' }, t('rev.dlg.noCompare'))
+            ),
+            h('p', { class: 'pd-note rev-intro' }, t('rev.dlg.intro', { current: cur.label }))
+          )
         ],
         ok => resolve(ok),
         t('rev.dlg.ok')
       )
+      dlg.classList.add('print-dialog', 'report-dialog', 'rev-dialog')
       dlg.showModal()
       label.select()
     })
@@ -3322,31 +3577,47 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   function revisionsDialog(d: DrawingRef) {
     const cur = store.currentRevision(d)
     const list = [...store.revisionsOf(d)].reverse()
+    const viewing = session.state.drawingId === d.id ? session.state.viewingRevisionId : undefined
     const body = h(
       'div',
       { class: 'projlist' },
-      ...list.map(r =>
-        h(
+      ...list.map(r => {
+        const isCur = r.id === cur.id
+        // the current revision: a button only to come back to it from an earlier one on screen
+        const action = isCur
+          ? viewing
+            ? h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); void backToCurrent(d.id) } }, t('rev.cmd.back'))
+            : null
+          : r.id === viewing
+            ? h('span', { class: 'pd-badge' }, t('rev.onScreen'))
+            : h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); void viewRevision(d, r) } }, t('rev.view'))
+        return h(
           'div',
-          { class: 'projrow' + (r.id === cur.id ? ' current' : '') },
+          { class: 'projrow' + (isCur ? ' current' : '') },
           h(
             'div',
-            null,
-            h('b', null, t('rev.row.title', { label: r.label })),
-            r.id === cur.id ? h('span', { class: 'revtag' }, t('rev.current')) : null,
-            h('div', { class: 'muted' }, `${new Date(r.addedAt).toLocaleString(intlLocale())} · ${r.name}`),
+            { class: 'proj-info' },
+            h('div', { class: 'proj-name' }, h('b', null, t('rev.row.title', { label: r.label })), isCur ? h('span', { class: 'pd-badge' }, t('rev.current')) : null),
+            h('div', { class: 'muted' }, `${new Date(r.addedAt).toLocaleString(intlLocale(), { dateStyle: 'short', timeStyle: 'short' })} · ${r.name}`),
             r.note ? h('div', null, r.note) : null,
             r.summary
               ? h('div', { class: 'muted' }, t('rev.row.summary', { added: r.summary.added, modified: r.summary.modified, deleted: r.summary.deleted, check: r.summary.check, invalid: r.summary.invalid }) + (r.summary.method === 'geometry' ? ` · ${t('rev.row.byGeometry')}` : ''))
               : null
           ),
-          h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); void viewRevision(d, r) } }, t('views.show')))
+          action ? h('div', { class: 'proj-actions' }, action) : null
         )
+      })
+    )
+    const dlg = modal(t('rev.dlg.list', { name: drawingTitle(d) }), [h('div', { class: 'pd-wide' }, body)], () => undefined, t('cmd.close'), false)
+    dlg.classList.add('print-dialog', 'report-dialog', 'list-dialog')
+    dlg.querySelector('.dlg-buttons')?.prepend(
+      h(
+        'span',
+        { class: 'tpl-foot' },
+        h('button', { type: 'button', class: 'btn', disabled: store.readOnly, onclick: () => { dlg.close(); pickRevisionFile(d) } }, icon('plus', 'ico xs'), t('rev.cmd.new')),
+        list.length > 1 ? h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); openTotals(d.id) } }, icon('report', 'ico xs'), t('rev.cmd.totals')) : null
       )
     )
-    const totals = list.length > 1 ? h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); openTotals(d.id) } }, icon('report', 'ico xs'), t('rev.cmd.totals')) : null
-    const dlg = modal(t('rev.dlg.list', { name: drawingTitle(d) }), [body, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); pickRevisionFile(d) } }, icon('plus', 'ico xs'), t('rev.cmd.new')), totals)], () => undefined, t('cmd.close'), false)
-    dlg.classList.add('wide')
     dlg.showModal()
   }
 
@@ -3366,17 +3637,18 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   async function deleteInvalid() {
     const list = store.invalidLines(session.state.drawingId)
     if (!list.length) return
-    if (!(await confirmDlg(t('rev.deleteInvalid.title'), t('rev.deleteInvalid.text', { n: list.length }), t('cmd.delete')))) return
+    if (!(await confirmDlg(t('rev.deleteInvalid.title'), t('rev.deleteInvalid.text', { n: list.length }), t('cmd.delete'), { danger: true, note: t('dlg.canUndo') }))) return
     store.removeLines(list.map(l => l.id))
     status(t('status.linesDeleted', { n: list.length }), 'info', undoAction())
   }
 
   /** "Totals A → B": two releases, a release and now, or two revisions of a drawing. */
-  function openTotals(drawingId?: string) {
+  function openTotals(drawingId?: string, from?: string) {
     const ok = totalsDialog({
       project: store.project,
       now: id => (id ? store.drawingTotals(id) : store.groupTotals()),
       drawingId,
+      from,
       save: (name, data) => {
         download(`${safeFileName(name.replace(/\.xlsx$/, ''))}.xlsx`, new Blob([data as Uint8Array<ArrayBuffer>], { type: XLSX_TYPE }))
         status(t('status.xlsxExported'))
@@ -3389,55 +3661,87 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   function releasesDialog() {
     const list = [...(store.project.releases ?? [])].reverse()
     const pending = store.project.lines.filter(l => l.review).length
-    const label = h('input', { value: t('release.default', { n: (store.project.releases?.length ?? 0) + 1 }), maxlength: '60' })
-    const note = h('input', { maxlength: '1000', placeholder: t('rev.notePh') })
+    const label = h('input', { id: 'rel-label', value: t('release.default', { n: (store.project.releases?.length ?? 0) + 1 }), maxlength: '60' })
+    const note = h('input', { id: 'rel-note', maxlength: '1000', placeholder: t('release.notePh') })
     const unitOf = (k: GroupKind) => t(`unit.${k}`)
-    const body = h(
-      'div',
-      { class: 'projlist' },
-      ...(list.length
-        ? list.map(r =>
-            h(
-              'details',
-              { class: 'projrow release' },
-              h('summary', null, h('b', null, r.label), h('span', { class: 'muted' }, ` · ${new Date(r.createdAt).toLocaleString(intlLocale())}`), r.note ? h('span', null, ` · ${r.note}`) : null),
-              h(
-                'table',
-                { class: 'kv' },
-                ...r.totals.map(x =>
-                  h('tr', null, h('th', null, x.name), h('td', { class: 'num' }, `${fmt(x.value, x.kind === 'count' ? 0 : 3)} ${unitOf(x.kind)}`), h('td', { class: 'muted' }, x.pending ? t('release.pending', { value: fmt(x.pending, 3) }) : ''))
-                )
-              ),
-              h('button', { type: 'button', class: 'btn small', onclick: async () => { if (await confirmDlg(t('release.delete'), t('release.delete.text', { label: r.label }), t('cmd.delete'))) { store.removeRelease(r.id); dlg.close(); releasesDialog() } } }, t('cmd.delete'))
-            )
-          )
-        : [h('p', { class: 'muted' }, t('release.none'))])
-    )
-    const add = h(
-      'div',
-      { class: 'row', style: 'gap:12px;align-items:flex-end' },
-      h('label', { class: 'field' }, t('release.label'), label),
-      h('label', { class: 'field', style: 'flex:1' }, t('rev.dlg.note'), note),
-      h(
+    const when = (iso: string) => new Date(iso).toLocaleString(intlLocale(), { dateStyle: 'short', timeStyle: 'short' })
+    const section = (title: string, ...children: (Node | null)[]) => h('section', { class: 'pd-sec' }, h('h4', null, title), ...children)
+    const field = (text: string, control: Node, id?: string) => h('div', { class: 'pd-field' }, h('label', { class: 'pd-label', ...(id ? { for: id } : {}) }, text), control)
+    const release = (r: Release) => {
+      const totals = h(
+        'table',
+        { class: 'kv rel-totals', hidden: true },
+        ...r.totals.map(x =>
+          h('tr', null, h('th', null, x.name), h('td', { class: 'num' }, `${fmt(x.value, x.kind === 'count' ? 0 : 3)} ${unitOf(x.kind)}`), h('td', { class: 'muted' }, x.pending ? t('release.pending', { value: fmt(x.pending, 3) }) : ''))
+        )
+      )
+      const chevron = icon('chevronRight', 'ico sm rel-chevron')
+      const toggle = h(
         'button',
         {
           type: 'button',
-          class: 'btn primary',
+          class: 'rel-toggle',
+          'aria-expanded': 'false',
           onclick: () => {
-            const r = store.addRelease(label.value, note.value)
-            status(t('release.added', { label: r.label }), 'info', undoAction())
-            dlg.close()
-            releasesDialog()
+            const open = totals.hidden
+            totals.hidden = !open
+            toggle.setAttribute('aria-expanded', String(open))
+            chevron.classList.toggle('open', open)
           }
         },
-        icon('plus', 'ico xs white'),
-        t('release.add')
+        chevron,
+        h('span', { class: 'rel-title' }, h('b', null, r.label), h('span', { class: 'muted' }, ` · ${when(r.createdAt)} · ${t('release.groups', { n: r.totals.length })}`), r.note ? h('span', { class: 'rel-note' }, r.note) : null)
       )
+      const more = h('button', { type: 'button', class: 'btn pd-icon-btn', 'aria-label': t('release.more'), dataset: { tip: t('release.more') } }, icon('more', 'ico sm'))
+      more.addEventListener('click', () =>
+        openMenu(
+          more,
+          [
+            {
+              label: t('release.delete'),
+              icon: 'trash',
+              danger: true,
+              run: async () => {
+                if (!(await confirmDlg(t('release.delete'), t('release.delete.text', { label: r.label }), t('cmd.delete'), { danger: true }))) return
+                store.removeRelease(r.id)
+                dlg.close()
+                releasesDialog()
+              }
+            }
+          ],
+          { parent: dlg }
+        )
+      )
+      const compare = h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); openTotals(undefined, `release:${r.id}`) } }, icon('swap', 'ico xs'), t('release.compare'))
+      return h('div', { class: 'rel-row' }, h('div', { class: 'rel-head' }, toggle, compare, more), totals)
+    }
+    const create = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn',
+        onclick: () => {
+          const r = store.addRelease(label.value, note.value)
+          status(t('release.added', { label: r.label }), 'info', undoAction())
+          dlg.close()
+          releasesDialog()
+        }
+      },
+      icon('plus', 'ico xs'),
+      t('release.add')
     )
-    const compare = list.length ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); openTotals() } }, icon('report', 'ico xs'), t('rev.cmd.totals'))) : null
-    const dlg = modal(t('release.title'), [h('p', { class: 'muted' }, t('release.intro')), pending ? h('p', { class: 'warntext' }, t('release.pendingNote', { n: pending })) : null, add, body, compare].filter(Boolean) as Node[], () => undefined, t('cmd.close'), false)
-    dlg.classList.add('wide')
+    const body = h(
+      'div',
+      { class: 'pd-wide' },
+      h('p', { class: 'pd-note rel-intro' }, t('release.intro')),
+      pending ? h('p', { class: 'warntext small' }, t('release.pendingNote', { n: pending })) : null,
+      section(t('release.new'), field(t('release.label'), label, 'rel-label'), field(t('rev.dlg.note'), note, 'rel-note'), h('div', { class: 'pd-field' }, h('span'), h('div', null, create))),
+      section(t('release.list'), list.length ? h('div', { class: 'rel-list' }, ...list.map(release)) : h('p', { class: 'pd-note' }, t('release.none')))
+    )
+    const dlg = modal(t('release.title'), [body], () => closeMenu(), t('cmd.close'), false)
+    dlg.classList.add('print-dialog', 'report-dialog')
     dlg.showModal()
+    label.select()
   }
 
   // ------------------------------------------------------------------ saved views
@@ -3493,27 +3797,44 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
 
   function manageViews() {
     const body = h('div', { class: 'projlist' })
-    const render = () =>
+    const rename = async (v: SavedView) => {
+      const n = await askText(t('dlg.renameView'), t('dlg.viewName'), v.name)
+      if (n) {
+        store.renameView(v.id, n)
+        render()
+      }
+    }
+    const remove = async (v: SavedView) => {
+      if (await confirmDlg(t('dlg.deleteView'), t('dlg.deleteView.text', { name: v.name }), t('cmd.delete'), { danger: true, note: t('dlg.canUndo') })) {
+        store.removeView(v.id)
+        render()
+      }
+    }
+    const render = () => {
+      const views = store.project.views ?? []
       replace(
         body,
-        ...(store.project.views ?? []).map(v => {
-          const d = store.drawing(v.drawingId)
-          return h(
-            'div',
-            { class: 'projrow' },
-            h('div', null, h('b', null, v.name), h('div', { class: 'muted' }, `${d ? drawingTitle(d) : '?'} · ${t('views.layersOff', { n: v.hiddenLayers?.length ?? 0 })}`)),
-            h(
-              'div',
-              { class: 'row' },
-              h('button', { type: 'button', class: 'btn small', onclick: () => { dlg.close(); void restoreView(v) } }, t('views.show')),
-              h('button', { type: 'button', class: 'btn small', onclick: async () => { const n = await askText(t('dlg.renameView'), t('dlg.viewName'), v.name); if (n) { store.renameView(v.id, n); render() } } }, t('cmd.renameItem')),
-              h('button', { type: 'button', class: 'btn small danger', onclick: async () => { if (await confirmDlg(t('dlg.deleteView'), `${t('dlg.deleteView.text', { name: v.name })} ${t('dlg.canUndo')}`, t('cmd.delete'))) { store.removeView(v.id); render() } } }, t('cmd.delete'))
-            )
-          )
-        })
+        ...(views.length
+          ? views.map(v => {
+              const d = store.drawing(v.drawingId)
+              const off = v.hiddenLayers?.length ?? 0
+              const more = h('button', { type: 'button', class: 'btn pd-icon-btn', 'aria-label': t('views.more'), dataset: { tip: t('views.more') } }, icon('more', 'ico sm'))
+              more.addEventListener('click', () =>
+                openMenu(more, [{ label: t('cmd.renameItem'), icon: 'rename', run: () => void rename(v) }, 'sep', { label: t('dlg.deleteView'), icon: 'trash', danger: true, run: () => void remove(v) }], { parent: dlg })
+              )
+              return h(
+                'div',
+                { class: 'projrow' },
+                h('div', { class: 'proj-info' }, h('div', { class: 'proj-name' }, h('b', null, v.name)), h('div', { class: 'muted' }, `${d ? drawingTitle(d) : '?'} · ${off ? t('views.layersOff', { n: off }) : t('views.allLayers')}`)),
+                h('div', { class: 'proj-actions' }, h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); void restoreView(v) } }, t('views.show')), more)
+              )
+            })
+          : [h('p', { class: 'pd-note views-empty' }, t('views.none'))])
       )
+    }
     render()
-    const dlg = modal(t('dlg.views'), [body], () => undefined, t('cmd.close'), false)
+    const dlg = modal(t('dlg.views'), [h('div', { class: 'pd-wide' }, body)], () => closeMenu(), t('cmd.close'), false)
+    dlg.classList.add('print-dialog', 'report-dialog', 'list-dialog')
     dlg.showModal()
   }
 
@@ -3712,8 +4033,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   async function deleteGroup(g: DimensionGroup) {
     const n = store.linesOf(g.id).length
     const rows = store.rowsOfGroup(g.id).length
-    const text = `${n ? t('dlg.deleteGroup.text', { name: groupName(g), n }) : t('dlg.deleteGroup.empty', { name: groupName(g) })}${rows ? ` ${t('dlg.deleteGroup.rows', { n: rows })}` : ''} ${t('dlg.canUndo')}`
-    if (!(await confirmDlg(t('dlg.deleteGroup'), text, t('cmd.delete')))) return
+    const text = `${n ? t('dlg.deleteGroup.text', { name: groupName(g), n }) : t('dlg.deleteGroup.empty', { name: groupName(g) })}${rows ? ` ${t('dlg.deleteGroup.rows', { n: rows })}` : ''}`
+    if (!(await confirmDlg(t('dlg.deleteGroup'), text, t('cmd.delete'), { danger: true, note: t('dlg.canUndo') }))) return
     await tools.stop()
     store.removeGroup(g.id)
     status(t('status.groupDeleted', { name: groupName(g) }), 'info', undoAction())
@@ -3797,7 +4118,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (!ids.length || deleting) return
     deleting = true
     try {
-      if (!(await confirmDlg(t('dlg.deleteLines'), `${t('dlg.deleteLines.text', { n: ids.length })} ${t('dlg.canUndo')}`, t('cmd.delete')))) return
+      if (!(await confirmDlg(t('dlg.deleteLines', { n: ids.length }), t('dlg.deleteLines.text', { n: ids.length }), t('cmd.delete'), { danger: true, note: t('dlg.canUndo') }))) return
     } finally {
       deleting = false
     }
@@ -3946,40 +4267,48 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
 
   async function projectsDialog() {
     const list = await local.listProjects()
-    const body = h(
-      'div',
-      { class: 'projlist' },
-      ...list.map(pr =>
+    const row = (pr: (typeof list)[number]) => {
+      const current = pr.id === store.project.id
+      const info = h(
+        'div',
+        { class: 'proj-info' },
+        h('div', { class: 'proj-name' }, h('b', null, pr.name), current ? h('span', { class: 'pd-badge' }, t('dlg.projectOpen')) : null),
+        h('div', { class: 'muted' }, t('dlg.projectRow', { date: new Date(pr.updatedAt).toLocaleString(intlLocale(), { dateStyle: 'short', timeStyle: 'short' }), d: pr.drawings, l: pr.lines }))
+      )
+      if (current) return h('div', { class: 'projrow current' }, info)
+      const el: HTMLElement = h(
+        'div',
+        { class: 'projrow' },
+        info,
         h(
           'div',
-          { class: 'projrow' + (pr.id === store.project.id ? ' current' : '') },
-          h('div', null, h('b', null, pr.name), h('div', { class: 'muted' }, t('dlg.projectRow', { date: new Date(pr.updatedAt).toLocaleString(intlLocale()), d: pr.drawings, l: pr.lines }))),
+          { class: 'proj-actions' },
+          h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); void openStoredProject(pr.id) } }, t('cmd.open')),
           h(
-            'div',
-            { class: 'row' },
-            h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); void openStoredProject(pr.id) } }, t('cmd.open')),
-            pr.id === store.project.id
-              ? null
-              : h(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'btn danger',
-                    onclick: async () => {
-                      if (await lock.lockedElsewhere(pr.id)) return status(t('readOnly.deleteLocked', { name: pr.name }), 'warn')
-                      if (await confirmDlg(t('dlg.deleteProject'), t('dlg.deleteProject.text', { name: pr.name }), t('cmd.delete'))) {
-                        await local.deleteProject(pr.id)
-                        dlg.close()
-                      }
-                    }
-                  },
-                  t('cmd.delete')
-                )
+            'button',
+            {
+              type: 'button',
+              class: 'btn pd-icon-btn danger',
+              'aria-label': t('dlg.deleteProject'),
+              dataset: { tip: t('dlg.deleteProject') },
+              onclick: async () => {
+                if (await lock.lockedElsewhere(pr.id)) return status(t('readOnly.deleteLocked', { name: pr.name }), 'warn')
+                if (!(await confirmDlg(t('dlg.deleteProject'), t('dlg.deleteProject.text', { name: pr.name }), t('cmd.delete'), { danger: true, note: t('dlg.deleteProject.note') }))) return
+                await local.deleteProject(pr.id)
+                // the list stays open: several projects are often cleared in one go
+                el.remove()
+                status(t('status.projectDeleted', { name: pr.name }), 'info')
+              }
+            },
+            icon('trash', 'ico sm')
           )
         )
       )
-    )
+      return el
+    }
+    const body = h('div', { class: 'pd-wide' }, h('div', { class: 'projlist' }, ...list.map(row)))
     const dlg = modal(t('dlg.projects'), [body], () => undefined, t('cmd.close'), false)
+    dlg.classList.add('print-dialog', 'report-dialog')
     dlg.showModal()
   }
 
@@ -4067,9 +4396,19 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const sh = sheet()
     if (!sh) return status(t('status.openFirst'), 'warn')
     const cur = store.metresPerUnit(sh.drawingId, sh.layoutId)
-    const v = await askNumber(t('dlg.scale'), t('dlg.scale.label'), cur)
-    if (v === null) return
-    const n = await changeScale(t('dlg.scaleChange.sheet', { sheet: sh.layoutName }), () => store.setScale(sh.drawingId, sh.layoutId, v, 'manual'))
+    const answer = await askValue({
+      title: t('dlg.scaleChange.sheet', { sheet: sheetName(sh.layoutName) }),
+      info: [[t('dlg.scale.units'), insUnitsName(store.drawing(sh.drawingId)?.insUnits)]],
+      label: t('dlg.scale.label'),
+      initial: numText(cur),
+      unit: t('unit.length'),
+      note: t('dlg.scale.note'),
+      short: true
+    })
+    if (answer === null) return
+    const v = Number(answer.replace(',', '.').replace(/\s/g, ''))
+    if (!(v > 0) || !Number.isFinite(v)) return status(t('err.badScale'), 'warn')
+    const n = await changeScale(t('dlg.scaleChange.sheet', { sheet: sheetName(sh.layoutName) }), () => store.setScale(sh.drawingId, sh.layoutId, v, 'manual'))
     if (n !== undefined) status(t('status.scaleSet', { value: fmt(v, 6) }))
   }
 
@@ -4109,52 +4448,94 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   function scaleChangeDialog(title: string, before: Project, after: Project, changes: ValueChange[]): Promise<boolean> {
     return new Promise(resolve => {
       const MAX_ROWS = 200
-      const val = (v: number, g: DimensionGroup) => `${fmt(v, 3)} ${t(`unit.${g.kind}` as MessageKey)}`
-      const diff = (a: number, b: number) => (a === 0 ? '—' : t('dlg.scaleChange.percent', { v: `${b >= a ? '+' : ''}${fmt(((b - a) / a) * 100, 1)}` }))
+      // the same number of decimals down a column: pieces whole, the rest to 0.01
+      const val = (v: number, g: DimensionGroup) => `${fmtFixed(v, g.kind === 'count' ? 0 : 2)} ${t(`unit.${g.kind}` as MessageKey)}`
+      const diff = (a: number, b: number) => (a === 0 || a === b ? '—' : t('dlg.scaleChange.percent', { v: `${b >= a ? '+' : ''}${fmtFixed(((b - a) / a) * 100, 1)}` }))
       const ins = (id: string) => after.drawings.find(d => d.id === id)?.insUnits
+      // a scale pair in one form: both as ratios (1:1 → 1:2), or both as metres per unit
+      const plain = (m: number) => t('det.scaleValue', { value: significant(m) })
+      const scales = (was: number, now: number, insUnits: number | undefined) => {
+        const a = mpuText(was, insUnits)
+        const b = mpuText(now, insUnits)
+        return a !== plain(was) && b !== plain(now) ? t('dlg.scaleChange.scales', { was: a, now: b }) : t('dlg.scaleChange.scales', { was: plain(was), now: plain(now) })
+      }
+      const scaleOf = (c: ValueChange) => scales(c.mpuBefore, c.mpuAfter, ins(c.line.drawingId))
+      const oneScale = new Set(changes.map(scaleOf)).size === 1
       const th = (k: MessageKey, num = false) => h('th', num ? { class: 'num' } : null, t(k))
       const td = (v: string, num = false) => h('td', num ? { class: 'num' } : null, v)
       const totals = totalChanges(before, after, changes)
       const pending = changes.filter(c => c.line.review).length
       const body: Node[] = [
-        h('p', null, t('dlg.scaleChange.text', { n: changes.length })),
-        h('h4', null, t('dlg.scaleChange.totals')),
-        h(
-          'table',
-          { class: 'sctable' },
-          h('thead', null, h('tr', null, th('dlg.scaleChange.group'), th('dlg.scaleChange.was', true), th('dlg.scaleChange.now', true), th('dlg.scaleChange.diff', true))),
-          h('tbody', null, ...totals.map(x => h('tr', null, td(groupName(x.group)), td(val(x.before, x.group), true), td(val(x.after, x.group), true), td(diff(x.before, x.after), true))))
-        ),
-        h('h4', null, t('dlg.scaleChange.lines')),
         h(
           'div',
-          { class: 'scwrap' },
+          { class: 'pd-wide sc-summary' },
+          oneScale ? infoRow(t('dlg.scaleChange.scale'), scaleOf(changes[0])) : null,
+          infoRow(t('dlg.scaleChange.affected'), t('dlg.scaleChange.text', { n: changes.length })),
+          pending ? infoRow('', h('span', { class: 'muted' }, t('dlg.scaleChange.pending', { n: pending }))) : null
+        ),
+        h(
+          'section',
+          { class: 'pd-sec pd-wide' },
+          h('h4', null, t('dlg.scaleChange.totals')),
           h(
-            'table',
-            { class: 'sctable' },
-            h('thead', null, h('tr', null, th('dlg.scaleChange.group'), th('dlg.scaleChange.sheetCol'), th('dlg.scaleChange.scale'), th('dlg.scaleChange.was', true), th('dlg.scaleChange.now', true))),
+            'div',
+            { class: 'scwrap short' },
             h(
-              'tbody',
-              null,
-              ...changes.slice(0, MAX_ROWS).map(c =>
+              'table',
+              { class: 'sctable' },
+              h('thead', null, h('tr', null, th('dlg.scaleChange.group'), th('dlg.scaleChange.was', true), th('dlg.scaleChange.now', true), th('dlg.scaleChange.diff', true))),
+              h('tbody', null, ...totals.map(x => h('tr', null, td(groupName(x.group)), td(val(x.before, x.group), true), td(val(x.after, x.group), true), td(diff(x.before, x.after), true))))
+            )
+          )
+        ),
+        h(
+          'section',
+          { class: 'pd-sec pd-wide' },
+          h('h4', null, t('dlg.scaleChange.lines')),
+          h(
+            'div',
+            { class: 'scwrap' },
+            h(
+              'table',
+              { class: 'sctable' },
+              h(
+                'thead',
+                null,
                 h(
                   'tr',
                   null,
-                  td(groupName(c.group)),
-                  td(c.line.layoutName),
-                  td(t('dlg.scaleChange.scales', { was: mpuText(c.mpuBefore, ins(c.line.drawingId)), now: mpuText(c.mpuAfter, ins(c.line.drawingId)) })),
-                  td(val(c.before, c.group), true),
-                  td(val(c.after, c.group), true)
+                  th('dlg.scaleChange.group'),
+                  th('dlg.scaleChange.sheetCol'),
+                  oneScale ? null : th('dlg.scaleChange.scale'),
+                  th('dlg.scaleChange.was', true),
+                  th('dlg.scaleChange.now', true),
+                  th('dlg.scaleChange.diff', true)
                 )
+              ),
+              h(
+                'tbody',
+                null,
+                ...changes
+                  .slice(0, MAX_ROWS)
+                  .map(c =>
+                    h(
+                      'tr',
+                      null,
+                      td(groupName(c.group)),
+                      td(sheetName(c.line.layoutName)),
+                      oneScale ? null : td(scaleOf(c)),
+                      td(val(c.before, c.group), true),
+                      td(val(c.after, c.group), true),
+                      td(diff(c.before, c.after), true)
+                    )
+                  )
               )
             )
-          )
+          ),
+          changes.length > MAX_ROWS ? h('p', { class: 'pd-note sc-more' }, t('dlg.scaleChange.more', { n: changes.length - MAX_ROWS })) : null
         )
       ]
-      if (changes.length > MAX_ROWS) body.push(h('p', { class: 'muted small' }, t('dlg.scaleChange.more', { n: changes.length - MAX_ROWS })))
-      if (pending) body.push(h('p', { class: 'muted small' }, t('dlg.scaleChange.pending', { n: pending })))
-      const dlg = modal(title, body, ok => resolve(ok), t('dlg.scaleChange.ok'))
-      dlg.classList.add('wide')
+      const dlg = valueDialog(modal(title, body, ok => resolve(ok), t('dlg.scaleChange.ok')), 'sc-dialog')
       dlg.showModal()
     })
   }
@@ -4213,7 +4594,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const st = sheetScaleStatus(store.project, sh.drawingId, sh.layoutId)
     if (st.ok) return
     scaleNudged.add(key)
-    status(t('scale.nudge', { sheet: sh.layoutName }), 'warn', { label: t('cmd.checkScale'), run: () => void tools.start('check-scale') })
+    status(t('scale.nudge', { sheet: sheetName(sh.layoutName) }), 'warn', { label: t('cmd.checkScale'), run: () => void tools.start('check-scale') })
   }
 
   async function clearCache() {
@@ -4240,35 +4621,82 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   }
 
   function shortcutsDialog() {
-    const rows: [string, MessageKey][] = [
-      ['M', 'cmd.measure'],
-      ['N', 'cmd.manual'],
-      ['Enter', 'cmd.finish'],
-      ['Backspace', 'cmd.undoPoint'],
-      ['Esc', 'keys.esc'],
-      ['Tab / Shift+Tab', 'keys.tab'],
-      ['F3', 'cmd.snap'],
-      ['F8', 'cmd.ortho'],
-      ['F10', 'cmd.polar'],
-      ['X', 'cmd.cutout'],
-      ['R', 'cmd.room'],
-      ['Ctrl+C / Ctrl+Shift+C', 'cmd.copy'],
-      ['Ctrl+V', 'cmd.paste'],
-      ['F', 'cmd.extents'],
-      ['+ / −', 'keys.zoom'],
-      ['Z', 'cmd.window'],
-      ['P', 'cmd.pan'],
-      ['Space + drag', 'keys.spacePan'],
-      ['L', 'cmd.layers'],
-      ['Ctrl+Z / Ctrl+Y', 'keys.undoRedo'],
-      ['Ctrl+S', 'cmd.export'],
-      ['Ctrl+G', 'cmd.gotoLine'],
-      ['Del', 'cmd.deleteLine'],
-      ['F2', 'cmd.renameItem'],
-      ['Ctrl+F1', 'cmd.ribbonMin'],
-      ['?', 'cmd.shortcuts']
+    /** Each entry: the key combinations ("Ctrl+Z / Ctrl+Y"), and what they do; `Space` and `drag` are translated. */
+    type Row = [string, MessageKey]
+    const sections: [MessageKey, Row[]][] = [
+      [
+        'keys.sec.measure',
+        [
+          ['M', 'cmd.measure'],
+          ['N', 'cmd.manual'],
+          ['X', 'cmd.cutout'],
+          ['R', 'cmd.room'],
+          ['Enter', 'cmd.finish'],
+          ['Backspace', 'cmd.undoPoint'],
+          ['Esc', 'keys.esc']
+        ]
+      ],
+      [
+        'keys.sec.draft',
+        [
+          ['F3', 'cmd.snap'],
+          ['F8', 'cmd.ortho'],
+          ['F10', 'cmd.polar'],
+          ['Tab / Shift+Tab', 'keys.tab']
+        ]
+      ],
+      [
+        'keys.sec.view',
+        [
+          ['F', 'keys.extents'],
+          ['+ / −', 'keys.zoom'],
+          ['Z', 'cmd.window'],
+          ['P', 'cmd.pan'],
+          ['Space+drag', 'keys.spacePan'],
+          ['L', 'cmd.layers'],
+          ['Ctrl+F1', 'cmd.ribbonMin']
+        ]
+      ],
+      [
+        'keys.sec.edit',
+        [
+          ['Ctrl+C', 'cmd.copy'],
+          ['Ctrl+Shift+C', 'cmd.copyBase'],
+          ['Ctrl+V', 'cmd.paste'],
+          ['Ctrl+Z / Ctrl+Y', 'keys.undoRedo'],
+          ['Del', 'cmd.deleteLine'],
+          ['F2', 'cmd.renameItem'],
+          ['Ctrl+G', 'cmd.gotoLine'],
+          ['Ctrl+S', 'cmd.export'],
+          ['?', 'cmd.shortcuts']
+        ]
+      ]
     ]
-    infoDlg(t('cmd.shortcuts'), [h('table', { class: 'keys' }, ...rows.map(([k, l]) => h('tr', null, h('td', null, h('kbd', null, k)), h('td', null, t(l)))))])
+    const keyName = (k: string) => (k === 'Space' ? t('keys.space') : k)
+    const combo = (c: string) => {
+      const parts = c.split('+').filter(Boolean)
+      const out: (Node | string)[] = []
+      parts.forEach((k, n) => {
+        if (n) out.push(h('span', { class: 'keys-plus' }, '+'))
+        out.push(k === 'drag' ? h('span', { class: 'keys-word' }, t('keys.drag')) : h('kbd', null, keyName(k)))
+      })
+      return out
+    }
+    const keys = (s: string) => {
+      const out: (Node | string)[] = []
+      s.split(' / ').forEach((c, n) => {
+        if (n) out.push(h('span', { class: 'keys-or' }, '/'))
+        out.push(...combo(c === '+' ? '' : c))
+        if (c === '+') out.push(h('kbd', null, '+'))
+      })
+      return out
+    }
+    const label = (k: MessageKey) => t(k).replace(/…$/, '')
+    const section = ([title, rows]: [MessageKey, Row[]]) =>
+      h('section', { class: 'pd-sec' }, h('h4', null, t(title)), ...rows.map(([k, l]) => h('div', { class: 'keys-row' }, h('span', { class: 'keys-keys' }, ...keys(k)), h('span', null, label(l)))))
+    const dlg = modal(t('cmd.shortcuts'), [h('div', { class: 'keys-cols' }, h('div', null, section(sections[0]), section(sections[1])), h('div', null, section(sections[2]), section(sections[3])))], () => undefined, t('cmd.close'), false)
+    valueDialog(dlg, 'keys-dialog')
+    dlg.showModal()
   }
 
   function changeLocale(l: string) {
@@ -4278,7 +4706,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   }
   onLocaleChange(l => {
     document.documentElement.lang = l
-    engine.setUiLocale?.(LOCALES[l].cad)
+    engine.setUiLocale?.(LOCALES[l].cad, engineTexts(l))
     translateStatic()
     fitRibbonNow()
     renderAll()
@@ -4977,7 +5405,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         lines.map(l => {
           const d = store.drawing(l.drawingId)
           const r = store.scaleRegion(l.scaleRegionId)
-          return `${d ? drawingTitle(d) : '?'} / ${l.layoutName}${r ? `: ${scaleRegionName(r)}` : ''}`
+          return `${d ? drawingTitle(d) : '?'} / ${sheetName(l.layoutName)}${r ? `: ${scaleRegionName(r)}` : ''}`
         })
       )
     ].sort()
@@ -5249,7 +5677,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           rows.push({
             key: `s:${l.id}`,
             depth: depth + 1,
-            label: l.name,
+            label: sheetName(l.name),
             icon: icon(l.isModel ? 'model' : 'sheet', 'ico xs'),
             extra: [scaleTag(d, l.id), multTag(d.sheetMultipliers?.[l.id], t('mult.sheetTip', { m: fmt(d.sheetMultipliers?.[l.id] ?? 1, 4) })), cnt ? h('span', { class: 'badge' }, cnt) : null],
             className: 'sheet' + (l.id === s.layoutId ? ' current' : ''),
@@ -5693,7 +6121,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             const ld = store.drawing(l.drawingId)
             return ld ? drawingTitle(ld) : '?'
           })()),
-          h('td', null, l.layoutName),
+          h('td', null, sheetName(l.layoutName)),
           l.method === 'manual'
             ? h('td', { title: l.manual ? manualText(l.manual.input) : '' }, h('span', { class: 'badge manualbadge' }, icon('manual', 'ico xs'), t('method.manual')))
             : h('td', null, t(`method.${l.method}`), l.cutouts?.length ? h('span', { class: 'badge cutbadge', title: t('lines.cutouts', { n: l.cutouts.length }) }, icon('cutout', 'ico xs'), String(l.cutouts.length)) : null),
@@ -5834,7 +6262,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   function statusesDialog() {
     type Row = { id: string; name: string; color: string; builtin?: 'draft' | 'checked' | 'approved'; locks: boolean; renamed: boolean }
     let rows: Row[] = statusesOf(store.project).map(st => ({ id: st.id, name: statusName(st), color: st.color, builtin: st.builtin, locks: !!st.locks, renamed: false }))
-    const list = h('div', { class: 'statuslist' })
+    const list = h('tbody')
     const counts = new Map<string, number>()
     for (const l of store.project.lines) {
       const id = statusOf(store.project, l).id
@@ -5851,8 +6279,15 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           })
           const color = h('input', { type: 'color', value: r.color, 'aria-label': t('lineStatus.color') })
           color.addEventListener('input', () => (r.color = color.value))
-          const locks = h('input', { type: 'checkbox', checked: r.locks, disabled: i === 0 })
+          const locks = h('input', { type: 'checkbox', checked: r.locks, 'aria-label': t('lineStatus.locks'), dataset: { tip: t('lineStatus.locks.tip') } })
           locks.addEventListener('change', () => (r.locks = locks.checked))
+          const removeRow = () => {
+            rows = rows.filter(x => x !== r)
+            if (rows[0].locks) rows[0].locks = false
+            render()
+          }
+          const more = h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('lineStatus.more'), dataset: { tip: t('lineStatus.more') } }, icon('more', 'ico xs'))
+          more.addEventListener('click', () => openMenu(more, [{ label: t('lineStatus.delete'), icon: 'trash', danger: true, disabled: rows.length < 2, run: removeRow }], { parent: dlg }))
           const move = (d: number) => {
             const j = i + d
             if (j < 0 || j >= rows.length) return
@@ -5861,21 +6296,33 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
             render()
           }
           return h(
-            'div',
-            { class: 'statusrow' },
-            color,
-            name,
-            h('label', { class: 'radiorow', dataset: { tip: t(i === 0 ? 'lineStatus.firstNoLock' : 'lineStatus.locks.tip') } }, locks, h('span', null, t('lineStatus.locks'))),
-            h('span', { class: 'muted small' }, t('lineStatus.count', { n: counts.get(r.id) ?? 0 })),
-            h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('wb.up'), disabled: i === 0, onclick: () => move(-1) }, icon('arrowUp', 'ico xs')),
-            h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('wb.down'), disabled: i === rows.length - 1, onclick: () => move(1) }, icon('arrowDown', 'ico xs')),
-            h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('cmd.delete'), disabled: rows.length < 2, onclick: () => { rows = rows.filter(x => x !== r); if (rows[0].locks) rows[0].locks = false; render() } }, icon('trash', 'ico xs'))
+            'tr',
+            null,
+            h('td', null, color),
+            h('td', null, name),
+            h('td', { class: 'st-lock' }, i === 0 ? h('span', { class: 'muted', dataset: { tip: t('lineStatus.firstNoLock') } }, t('lineStatus.first')) : locks),
+            h('td', { class: 'num' }, String(counts.get(r.id) ?? 0)),
+            h(
+              'td',
+              { class: 'st-act' },
+              h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('wb.up'), dataset: { tip: t('wb.up') }, disabled: i === 0, onclick: () => move(-1) }, icon('arrowUp', 'ico xs')),
+              h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': t('wb.down'), dataset: { tip: t('wb.down') }, disabled: i === rows.length - 1, onclick: () => move(1) }, icon('arrowDown', 'ico xs')),
+              more
+            )
           )
         })
       )
     render()
-    const add = h('button', { type: 'button', class: 'btn small', disabled: rows.length >= MAX_LINE_STATUSES, onclick: () => { if (rows.length >= MAX_LINE_STATUSES) return; rows.push({ id: newId(), name: t('lineStatus.new', { n: rows.length + 1 }), color: GROUP_COLORS[rows.length % GROUP_COLORS.length], locks: false, renamed: true }); render() } }, icon('plus', 'ico xs'), t('lineStatus.add'))
-    const dlg = modal(t('dlg.statuses'), [h('p', { class: 'muted' }, t('dlg.statuses.intro')), list, add], ok => {
+    const add = h('button', { type: 'button', class: 'btn', disabled: rows.length >= MAX_LINE_STATUSES, onclick: () => { if (rows.length >= MAX_LINE_STATUSES) return; rows.push({ id: newId(), name: t('lineStatus.new', { n: rows.length + 1 }), color: GROUP_COLORS[rows.length % GROUP_COLORS.length], locks: false, renamed: true }); render() } }, icon('plus', 'ico xs'), t('lineStatus.add'))
+    const table = h(
+      'table',
+      { class: 'status-table' },
+      h('thead', null, h('tr', null, h('th', null, t('lineStatus.color')), h('th', null, t('lineStatus.name')), h('th', null, t('lineStatus.locks')), h('th', { class: 'num' }, t('lineStatus.lines')), h('th'))),
+      list
+    )
+    const body = h('div', { class: 'pd-wide' }, h('p', { class: 'pd-note' }, t('dlg.statuses.intro')), table, h('div', { class: 'status-add' }, add, h('span', { class: 'pd-note' }, t('lineStatus.deleteNote'))))
+    const dlg = modal(t('dlg.statuses'), [body], ok => {
+      closeMenu()
       if (!ok) return
       // a standard status keeps its translated name until it is really renamed
       const next = rows.map(r => {
@@ -5884,8 +6331,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       })
       if (next.some(r => !r.name)) return status(t('lineStatus.emptyName'), 'warn')
       if (store.setStatuses(next)) status(t('status.statuses'), 'info', undoAction())
-    })
-    dlg.classList.add('wide')
+    }, t('cmd.save'))
+    dlg.classList.add('print-dialog', 'statuses-dialog')
     dlg.showModal()
   }
 
@@ -5924,8 +6371,8 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (f.kind === 'sheet') return t('scope.openSheet')
     const d = store.drawing(f.drawingId)
     const name = d ? drawingTitle(d) : '?'
-    const sheetName = f.layoutId ? store.project.lines.find(l => l.drawingId === f.drawingId && l.layoutId === f.layoutId)?.layoutName : undefined
-    return sheetName ? `${name} / ${sheetName}` : name
+    const sheet = f.layoutId ? store.project.lines.find(l => l.drawingId === f.drawingId && l.layoutId === f.layoutId)?.layoutName : undefined
+    return sheet ? `${name} / ${sheetName(sheet)}` : name
   }
 
   /** Drawing / sheet filter of the table: all, the drawing or sheet on screen, a chosen drawing and its sheets. */
@@ -5946,7 +6393,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     if (f?.kind === 'fixed') {
       const d = store.drawing(f.drawingId)
       const sheets = new Map<string, string>()
-      for (const l of shown) if (l.drawingId === f.drawingId) sheets.set(l.layoutId, l.layoutName)
+      for (const l of shown) if (l.drawingId === f.drawingId) sheets.set(l.layoutId, sheetName(l.layoutName))
       if (d && sheets.size > 1)
         entries.push(
           'sep',
@@ -6212,7 +6659,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         danger: true,
         run: async () => {
           const n = store.project.lines.filter(l => l.zones[c.id]).length
-          if (await confirmDlg(t('zones.deleteCategory'), t('zones.deleteCategory.text', { name: zoneCategoryName(c), n }), t('cmd.delete'))) {
+          if (await confirmDlg(t('zones.deleteCategory'), t('zones.deleteCategory.text', { name: zoneCategoryName(c), n }), t('cmd.delete'), { danger: true })) {
             store.removeZoneCategory(c.id)
             status(t('zones.categoryDeleted', { name: zoneCategoryName(c) }), 'info', undoAction())
           }
@@ -6233,18 +6680,40 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   /** Delete a zone: its measurements go to another zone of the category or stay without one. */
   function removeZoneDialog(c: ZoneCategory, z: { id: string; name: string }) {
     const n = store.project.lines.filter(l => l.zones[c.id] === z.id).length
-    const to = h('select', null, h('option', { value: '' }, t('zones.leaveWithout')), ...c.zones.filter(x => x.id !== z.id).map(x => h('option', { value: x.id }, x.name)))
-    const dlg = modal(
-      t('zones.deleteZone'),
-      [h('p', null, t('zones.deleteZone.text', { name: z.name, n })), n ? h('label', { class: 'field wide' }, t('zones.moveTo'), to) : null].filter(Boolean) as Node[],
-      ok => {
-        if (!ok) return
-        store.removeZone(c.id, z.id, to.value || undefined)
-        status(t('zones.zoneDeleted', { name: z.name }), 'info', undoAction())
-      },
-      t('cmd.delete')
+    const others = c.zones.filter(x => x.id !== z.id)
+    const name = `rz-${Math.random().toString(36).slice(2)}`
+    const leave = h('input', { type: 'radio', name, checked: true })
+    const move = h('input', { type: 'radio', name })
+    const to = h('select', { 'aria-label': t('zones.moveTo') }, ...others.map(x => h('option', { value: x.id }, x.name)))
+    to.addEventListener('focus', () => (move.checked = true))
+    to.addEventListener('change', () => (move.checked = true))
+    const rows: Node[] = [infoRow(t('zones.deleteZone.count'), String(n))]
+    if (n && others.length)
+      rows.push(
+        h(
+          'div',
+          { class: 'pd-field top' },
+          h('span', { class: 'pd-label' }, t('zones.deleteZone.lines')),
+          h('div', null, h('label', { class: 'pd-check first' }, leave, h('span', null, t('zones.leaveWithout'))), h('label', { class: 'pd-check rz-move' }, move, h('span', null, t('zones.moveTo')), to))
+        )
+      )
+    else if (n) rows.push(h('div', { class: 'pd-field' }, h('span'), h('p', { class: 'pd-note value-note' }, t('zones.deleteZone.noOther'))))
+    const dlg = valueDialog(
+      modal(
+        t('zones.deleteZone.title', { name: z.name }),
+        [h('div', { class: 'pd-wide' }, ...rows)],
+        ok => {
+          if (!ok) return
+          store.removeZone(c.id, z.id, n && others.length && move.checked ? to.value : undefined)
+          status(t('zones.zoneDeleted', { name: z.name }), 'info', undoAction())
+        },
+        t('zones.deleteZone')
+      )
     )
+    dlg.classList.add('dlg-danger')
+    dlg.querySelector<HTMLButtonElement>('.dlg-buttons .btn.primary')?.classList.add('danger-fill')
     dlg.showModal()
+    dlg.querySelector<HTMLButtonElement>('.dlg-buttons .btn:not(.primary)')?.focus()
   }
 
   /** Give measurements a zone of a category (or none); a drawing that locks the category keeps its own. */
@@ -6304,7 +6773,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         rows.push([t('det.drawing'), drawingTitle(d)])
         if (d.title) rows.push([t('det.file'), d.name])
       }
-      rows.push([t('det.sheet'), sh.layoutName])
+      rows.push([t('det.sheet'), sheetName(sh.layoutName)])
       rows.push([t('det.scale'), t('det.scaleValue', { value: fmt(store.metresPerUnit(sh.drawingId, sh.layoutId), 6) })])
       rows.push([t('det.source'), sc && sc.source !== 'insunits' ? t(`det.src.${sc.source}` as MessageKey) : `INSUNITS (${insUnitsName(d?.insUnits)})`])
       rows.push([t('det.scaleCheck'), sheetTrustText(sh.drawingId, sh.layoutId)])
@@ -6486,7 +6955,15 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const lines = store.project.lines.filter(l => ids.includes(l.id))
     if (!lines.length) return
     const own = new Set(lines.map(l => l.multiplier ?? 1))
-    const v = await askText(t('dlg.lineMultiplier', { n: lines.length }), t('dlg.multiplier.label'), own.size === 1 ? numText([...own][0]) : '')
+    const v = await askValue({
+      title: t('dlg.lineMultiplier'),
+      info: [[t('dlg.selected'), t('dlg.selectedCount', { n: lines.length })]],
+      label: t('dlg.multiplier.label'),
+      initial: own.size === 1 ? numText([...own][0]) : '',
+      unit: '×',
+      note: t('dlg.multiplier.note'),
+      short: true
+    })
     if (v === null) return
     setLineMultiplier(ids, v)
   }
@@ -6494,8 +6971,17 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
   /** Multiplier of a drawing as a whole, or of one of its sheets. */
   async function drawingMultiplierDialog(d: DrawingRef, sheetRef?: { id: string; name: string }) {
     const cur = sheetRef ? (d.sheetMultipliers?.[sheetRef.id] ?? 1) : (d.multiplier ?? 1)
-    const title = sheetRef ? t('dlg.sheetMultiplier', { sheet: sheetRef.name, name: drawingTitle(d) }) : t('dlg.drawingMultiplier', { name: drawingTitle(d) })
-    const v = await askText(title, t('dlg.multiplier.labelDrawing'), numText(cur))
+    const info: [string, string][] = [[t('dlg.multiplier.drawing'), drawingTitle(d)]]
+    if (sheetRef) info.push([t('dlg.multiplier.sheet'), sheetName(sheetRef.name)])
+    const v = await askValue({
+      title: t(sheetRef ? 'dlg.sheetMultiplier' : 'dlg.drawingMultiplier'),
+      info,
+      label: t('dlg.multiplier.label'),
+      initial: numText(cur),
+      unit: '×',
+      note: t(sheetRef ? 'dlg.multiplier.noteSheet' : 'dlg.multiplier.noteDrawing'),
+      short: true
+    })
     if (v === null) return
     const m = v.trim() ? parseMultiplier(v) : 1
     if (m === undefined) return status(t('err.badMultiplier'), 'warn')
@@ -6510,7 +6996,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     return [
       { header: t('cmd.drawingMultiplier') },
       { label: t('mult.drawing', { name: drawingTitle(d), m: fmt(d.multiplier ?? 1, 4) }), icon: 'drawing', run: () => void drawingMultiplierDialog(d) },
-      sh ? { label: t('mult.sheet', { sheet: sh.layoutName, m: fmt(d.sheetMultipliers?.[sh.layoutId] ?? 1, 4) }), icon: 'sheet', run: () => void drawingMultiplierDialog(d, { id: sh.layoutId, name: sh.layoutName }) } : null
+      sh ? { label: t('mult.sheet', { sheet: sheetName(sh.layoutName), m: fmt(d.sheetMultipliers?.[sh.layoutId] ?? 1, 4) }), icon: 'sheet', run: () => void drawingMultiplierDialog(d, { id: sh.layoutId, name: sh.layoutName }) } : null
     ].filter(Boolean) as MenuEntry[]
   }
 
@@ -6528,7 +7014,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
    * Several IDs (a column copied from Excel) select every measurement found, by whole IDs only.
    */
   async function gotoLineDialog() {
-    const v = await askText(t('dlg.gotoLine'), t('dlg.gotoLine.label'), '', { maxLength: MAX_GOTO_IDS * 40, list: true })
+    const v = await askValue({ title: t('dlg.gotoLine'), label: t('dlg.gotoLine.label'), note: t('dlg.gotoLine.note'), okLabel: t('dlg.gotoLine.ok'), maxLength: MAX_GOTO_IDS * 40, list: true })
     if (!v) return
     const keys = [...new Set(v.split(/[\s,;]+/).filter(Boolean))].slice(0, MAX_GOTO_IDS)
     if (keys.length > 1) return gotoLines(keys)
@@ -6552,7 +7038,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     revealRow = true
     scheduleRender(true)
     const d = store.drawing(target.drawingId)
-    status(t('status.gotoFound', { group: groupName(store.group(target.groupId)!), drawing: d ? drawingTitle(d) : '?', sheet: target.layoutName }))
+    status(t('status.gotoFound', { group: groupName(store.group(target.groupId)!), drawing: d ? drawingTitle(d) : '?', sheet: sheetName(target.layoutName) }))
   }
 
   /** Would the filters of the table hide this measurement? */
@@ -6600,21 +7086,15 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const author = h('input', { type: 'text', maxlength: String(AUTHOR_MAX), value: store.author, autocomplete: 'name', placeholder: t('settings.authorPh') })
     const cur: Rounding = store.project.rounding ?? 'integer'
     const rounding = h('select', { disabled: store.readOnly }, ...ROUNDINGS.map(r => h('option', { value: r, selected: r === cur }, t(`settings.rounding.${r}`))))
+    const field = (text: string, control: Node, note: string) =>
+      h('div', null, h('label', { class: 'pd-field' }, h('span', { class: 'pd-label' }, text), control), h('div', { class: 'pd-field' }, h('span'), h('p', { class: 'pd-note settings-note' }, note)))
     const dlg = modal(
       t('settings.title'),
       [
-        h('h4', null, t('settings.browser')),
-        h('label', { class: 'field wide' }, t('settings.author'), author),
-        h('p', { class: 'muted small' }, t('settings.authorTip')),
+        h('section', { class: 'pd-sec pd-wide' }, h('h4', null, t('settings.browser')), field(t('settings.author'), author, t('settings.authorTip'))),
         // the project's own settings only with a project open (the start screen's placeholder is never saved)
-        ...(projectOpen
-          ? [
-              h('h4', null, t('settings.project', { name: projectName(store.project) })),
-              h('label', { class: 'field wide' }, t('settings.rounding'), rounding),
-              h('p', { class: 'muted small' }, t('settings.roundingTip'))
-            ]
-          : [])
-      ],
+        projectOpen ? h('section', { class: 'pd-sec pd-wide' }, h('h4', null, t('settings.project', { name: projectName(store.project) })), field(t('settings.rounding'), rounding, t('settings.roundingTip'))) : null
+      ].filter(Boolean) as Node[],
       ok => {
         if (!ok) return
         const name = author.value.trim().slice(0, AUTHOR_MAX)
@@ -6625,8 +7105,10 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
         if (projectOpen && !store.readOnly) store.setRounding(rounding.value as Rounding)
         renderAll()
         status(t('settings.saved'))
-      }
+      },
+      t('cmd.save')
     )
+    dlg.classList.add('print-dialog', 'report-dialog', 'settings-dialog')
     dlg.showModal()
     author.focus()
   }
@@ -6783,7 +7265,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const model = engine.layouts().find(l => l.isModel)
     const vps = engine.viewports?.() ?? []
     if (!sh || (!model && !vps.some(v => v.metresPerUnit !== undefined)) || !vps.length) return status(t('why.noViewports'), 'warn')
-    const r = await changeScale(t('dlg.scaleChange.viewports', { sheet: sh.layoutName }), () => store.syncViewportRegions(sh.drawingId, sh.layoutId, model?.id, vps, { create: true, record: true }), beforeAsk)
+    const r = await changeScale(t('dlg.scaleChange.viewports', { sheet: sheetName(sh.layoutName) }), () => store.syncViewportRegions(sh.drawingId, sh.layoutId, model?.id, vps, { create: true, record: true }), beforeAsk)
     if (!r) return
     status(r.added || r.updated || r.removed ? t('status.viewportRegionsMade', { n: r.added, changed: r.changed }) : t('status.viewportRegionsNone'), 'info', r.added || r.updated || r.removed ? undoAction() : undefined)
   }
@@ -6797,16 +7279,21 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
       const rRatio = radio('ratio', true)
       const rCal = radio('calibrate', false)
       const rNts = radio('notToScale', false)
-      const n = h('input', { type: 'text', inputmode: 'decimal', value: initialRatio ? String(initialRatio) : '', autocomplete: 'off', 'aria-label': t('dlg.regionScale.ratio'), class: 'narrow' })
+      const n = h('input', { type: 'text', inputmode: 'decimal', value: initialRatio ? numText(initialRatio) : '', autocomplete: 'off', 'aria-label': t('dlg.regionScale.ratio'), class: 'value-short' })
       n.addEventListener('focus', () => (rRatio.checked = true))
+      const option = (r: HTMLInputElement, head: Node | string, note: string) =>
+        h('label', { class: 'pd-check described rs-opt' }, r, h('span', null, h('span', { class: 'rs-head' }, head), h('span', { class: 'pd-check-note' }, note)))
       const body = [
-        h('label', { class: 'radio-row' }, rRatio, h('span', null, t('dlg.regionScale.ratio')), h('span', null, t('dlg.regionScale.one')), n),
-        h('p', { class: 'muted small' }, t('dlg.regionScale.ratioTip', { units })),
-        h('label', { class: 'radio-row' }, rCal, h('span', null, t('dlg.regionScale.calibrate'))),
-        h('label', { class: 'radio-row' }, rNts, h('span', null, t('dlg.regionScale.notToScale'))),
-        h('p', { class: 'muted small' }, t('dlg.regionScale.notToScaleTip'))
+        h(
+          'section',
+          { class: 'pd-sec pd-wide' },
+          h('h4', null, t('dlg.regionScale.how')),
+          option(rRatio, h('span', { class: 'rs-ratio' }, t('dlg.regionScale.ratio'), h('span', null, t('dlg.regionScale.one')), n), t('dlg.regionScale.ratioTip', { units })),
+          option(rCal, t('dlg.regionScale.calibrate'), t('dlg.regionScale.calibrateTip')),
+          option(rNts, t('dlg.regionScale.notToScale'), t('dlg.regionScale.notToScaleTip'))
+        )
       ]
-      const dlg = modal(title, body, ok => {
+      const dlg = valueDialog(modal(title, body, ok => {
         if (!ok) return resolve(null)
         if (rCal.checked) return resolve({ kind: 'calibrate' })
         if (rNts.checked) return resolve({ kind: 'notToScale' })
@@ -6816,7 +7303,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
           return resolve(null)
         }
         resolve({ kind: 'ratio', n: v })
-      })
+      }, t('cmd.apply')), 'rs-dialog')
       dlg.showModal()
       n.focus()
       n.select()
@@ -6858,7 +7345,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     const render = () => {
       const cur = sheet()
       if (!cur || cur.drawingId !== sh.drawingId || cur.layoutId !== sh.layoutId) return pop.close()
-      title.textContent = t('scaleRegion.title', { sheet: cur.layoutName })
+      title.textContent = t('scaleRegion.title', { sheet: sheetName(cur.layoutName) })
       const regions = store.scaleRegionsOf(cur.drawingId, cur.layoutId)
       const btn = (ic: IconName, label: string, run: () => void) => h('button', { type: 'button', class: 'iconbtn xs', 'aria-label': label, dataset: { tip: label }, onclick: run }, icon(ic, 'ico xs'))
       const vpIds = new Set((engine.viewports?.() ?? []).map(v => v.id))
@@ -6967,7 +7454,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     sDrawing.title = dr?.name ?? ''
     const factor = sh && dr ? (dr.multiplier ?? 1) * (dr.sheetMultipliers?.[sh.layoutId] ?? 1) : 1
     const turn = sh ? (engine.viewRotation?.() ?? 0) : 0
-    $('#sSheet').textContent = sh ? `${sh.layoutName}${factor !== 1 ? ` ×${fmt(factor, 4)}` : ''}${turn ? ` · ${turn}°` : ''}` : ''
+    $('#sSheet').textContent = sh ? `${sheetName(sh.layoutName)}${factor !== 1 ? ` ×${fmt(factor, 4)}` : ''}${turn ? ` · ${turn}°` : ''}` : ''
     cursorScaleKey = ''
     renderCursorScale()
     const b = $('#sCheck')
@@ -7000,7 +7487,7 @@ export async function startApp(root: HTMLElement, engine: CadEngine): Promise<vo
     engine.notify({
       key: want,
       kind: 'warning',
-      title: t('scale.noticeTitle', { sheet: at.sh.layoutName }),
+      title: t('scale.noticeTitle', { sheet: sheetName(at.sh.layoutName) }),
       message: uncheckedTip(at.d, at.st),
       actions: [
         { label: t('cmd.checkScale'), run: () => void tools.start('check-scale'), primary: true },

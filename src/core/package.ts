@@ -1,5 +1,5 @@
 // Project package ".quantlibre": one zip with the project, the files of all its drawings (every
-// revision) and its BOQ templates, to move a project between computers and browsers. A package is
+// revision), its BOQ templates and the files of its print templates (logos, blanks), to move a project between computers and browsers. A package is
 // untrusted: only known entry names, limited sizes and counts, every file checked against its SHA-256.
 import { packageExtension } from './fileKinds'
 import { strFromU8, strToU8, Unzip, UnzipInflate, zipSync, type Zippable } from 'fflate'
@@ -17,10 +17,19 @@ export interface PackageManifest {
 }
 
 const LIMITS = { entries: 5000, file: 512 * 1048576, project: 100 * 1048576, total: 4 * 1024 * 1048576 }
-/** A file entry: a drawing (dwg, dxf, pdf, png, jpg) or a BOQ template (xlsx), named by its SHA-256. */
-const FILE = /^(?:drawings\/([0-9a-f]{64})\.(dwg|dxf|pdf|png|jpg)|boq\/([0-9a-f]{64})\.(xlsx))$/
+/**
+ * A file entry, named by its SHA-256: a drawing (dwg, dxf, pdf, png, jpg), a BOQ template (xlsx) or a file of a
+ * print template (a logo or a blank: pdf, png, jpg).
+ */
+const FILE = /^(?:drawings\/([0-9a-f]{64})\.(dwg|dxf|pdf|png|jpg)|boq\/([0-9a-f]{64})\.(xlsx)|print\/([0-9a-f]{64})\.(pdf|png|jpg))$/
 
-export type PackageFileKind = 'drawing' | 'boq'
+export type PackageFileKind = 'drawing' | 'boq' | 'print'
+
+/** Extension of a print template file in a package. */
+function printExtension(name: string): 'pdf' | 'png' | 'jpg' {
+  const e = name.toLowerCase().split('.').pop()
+  return e === 'pdf' ? 'pdf' : e === 'png' ? 'png' : 'jpg'
+}
 
 async function sha256(data: Uint8Array): Promise<string> {
   const h = await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>)
@@ -41,9 +50,9 @@ export function buildPackage(
   if (quantitiesJson) zip['quantities.json'] = [strToU8(quantitiesJson), { level: 6 }]
   for (const f of files) {
     const boq = f.kind === 'boq'
-    const path = boq ? `boq/${f.sha256}.xlsx` : `drawings/${f.sha256}.${packageExtension(f.name)}`
+    const path = boq ? `boq/${f.sha256}.xlsx` : f.kind === 'print' ? `print/${f.sha256}.${printExtension(f.name)}` : `drawings/${f.sha256}.${packageExtension(f.name)}`
     if (zip[path]) continue
-    zip[path] = [f.data, { level: boq ? 6 : 0 }]
+    zip[path] = [f.data, { level: boq || f.kind === 'print' ? 6 : 0 }]
     manifest.files.push({ path, sha256: f.sha256, name: f.name.slice(0, 260), size: f.data.byteLength })
   }
   zip['manifest.json'] = [strToU8(JSON.stringify(manifest, null, 1)), { level: 6 }]
@@ -143,13 +152,13 @@ export async function readPackage(zip: Uint8Array, limits: Partial<PackageLimits
   const files: OpenedPackage['files'] = []
   for (const f of manifest.files.slice(0, LIMITS.entries)) {
     const m = typeof f?.path === 'string' ? FILE.exec(f.path) : null
-    if (!m || f.sha256 !== (m[1] ?? m[3])) fail(String(f?.path ?? '?'))
+    if (!m || f.sha256 !== (m[1] ?? m[3] ?? m[5])) fail(String(f?.path ?? '?'))
     const data = raw[f.path]
     if (!data) fail(f.path)
     // the content must be the file the project refers to
     if ((await sha256(data)) !== f.sha256) fail(t('pkg.badHash', { name: String(f.name ?? f.path) }))
-    const name = typeof f.name === 'string' && f.name.length <= 260 ? f.name.replace(/[\\/]/g, '_') : `${f.sha256}.${m![2] ?? m![4]}`
-    files.push({ sha256: f.sha256, name, data, kind: m![3] ? 'boq' : 'drawing' })
+    const name = typeof f.name === 'string' && f.name.length <= 260 ? f.name.replace(/[\\/]/g, '_') : `${f.sha256}.${m![2] ?? m![4] ?? m![6]}`
+    files.push({ sha256: f.sha256, name, data, kind: m![3] ? 'boq' : m![5] ? 'print' : 'drawing' })
   }
   return { projectJson: strFromU8(projectRaw), files }
 }

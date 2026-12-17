@@ -20,7 +20,7 @@ export interface FormulaDeps {
 /** The list of variables: add, change, remove; values are shown as computed now. */
 export function variablesDialog(d: FormulaDeps): void {
   const box = h('div', { class: 'vars' })
-  const err = h('p', { class: 'err small', hidden: true })
+  const err = h('span', { class: 'err small', hidden: true })
   const ro = d.store.readOnly
   const save = (v: { id?: string; name: string; expr: string; unit?: string }): boolean => {
     try {
@@ -79,7 +79,7 @@ export function variablesDialog(d: FormulaDeps): void {
         cell('expr', 'wide'),
         cell('unit', 'narrow'),
         h('td', { class: 'num' }, valueOf(v)),
-        h('td', null, h('button', { type: 'button', class: 'iconbtn xs', disabled: ro, 'aria-label': t('cmd.delete'), dataset: { tip: t('cmd.delete') }, onclick: () => {
+        h('td', { class: 'act' }, h('button', { type: 'button', class: 'iconbtn xs', disabled: ro, 'aria-label': t('var.delete'), dataset: { tip: t('var.delete') }, onclick: () => {
           d.store.removeVariable(v.id)
           render()
         } }, icon('trash', 'ico xs')))
@@ -87,20 +87,29 @@ export function variablesDialog(d: FormulaDeps): void {
     })
     replace(
       box,
-      h('p', { class: 'muted small' }, t('var.intro')),
+      h('p', { class: 'pd-note' }, t('var.intro')),
       h(
         'table',
         { class: 'vars-table' },
         h('thead', null, h('tr', null, h('th', null, t('var.col.name')), h('th', null, t('var.col.expr')), h('th', null, t('wb.col.unit')), h('th', { class: 'num' }, t('var.col.value')), h('th'))),
-        h('tbody', null, ...rows, h('tr', { class: 'add' }, h('td', null, nameIn), h('td', null, exprIn), h('td', null, unitIn), h('td'), h('td', null, h('button', { type: 'button', class: 'iconbtn xs', disabled: ro, 'aria-label': t('var.add'), dataset: { tip: t('var.add') }, onclick: add }, icon('plus', 'ico xs')))))
+        h('tbody', null, ...rows, h('tr', { class: 'add' }, h('td', null, nameIn), h('td', null, exprIn), h('td', null, unitIn), h('td'), h('td')))
       ),
-      err,
-      h('p', { class: 'muted small' }, t('var.help'))
+      h('div', { class: 'vars-add' }, h('button', { type: 'button', class: 'btn', disabled: ro, onclick: add }, icon('plus', 'ico xs'), t('var.add')), err),
+      h(
+        'dl',
+        { class: 'vars-help' },
+        h('dt', null, t('var.help.ops')),
+        h('dd', null, '+  −  *  /  ^  ( )'),
+        h('dt', null, t('var.help.fns')),
+        h('dd', null, 'min, max, abs, sqrt, round, roundup, rounddown, pi'),
+        h('dt', null, t('var.help.syntax')),
+        h('dd', null, t('var.help.args'))
+      )
     )
   }
   render()
-  const dlg = modal(t('var.title'), [box], () => undefined, t('cmd.close'), false)
-  dlg.classList.add('wide')
+  const dlg = modal(t('var.title'), [h('div', { class: 'pd-wide' }, box)], () => undefined, t('cmd.close'), false)
+  dlg.classList.add('print-dialog', 'vars-dialog')
   dlg.showModal()
   nameIn.focus()
 }
@@ -109,7 +118,7 @@ export function variablesDialog(d: FormulaDeps): void {
 export function groupFormulaDialog(d: FormulaDeps, g: DimensionGroup): void {
   const expr = h('input', { type: 'text', maxlength: '500', value: g.formula?.expr ?? '', placeholder: t('gf.expr.ph'), autocomplete: 'off', spellcheck: false, disabled: d.store.readOnly })
   const unit = h('input', { type: 'text', maxlength: '20', value: g.formula?.unit ?? '', placeholder: t(`unit.${g.kind}`), autocomplete: 'off', disabled: d.store.readOnly })
-  const preview = h('p', { class: 'small' })
+  const preview = h('span', { class: 'gf-result' })
   const measured = d.calc().measured([g.id])
   const show = () => {
     const src = expr.value.trim()
@@ -126,14 +135,38 @@ export function groupFormulaDialog(d: FormulaDeps, g: DimensionGroup): void {
   expr.addEventListener('input', show)
   unit.addEventListener('input', show)
   show()
+  // a name clicked goes into the formula at the caret
+  const insert = (name: string) => {
+    if (expr.disabled) return
+    const a = expr.selectionStart ?? expr.value.length
+    const b = expr.selectionEnd ?? a
+    expr.setRangeText(name, a, b, 'end')
+    expr.focus()
+    show()
+  }
+  const field = (label: string, control: Node, cls = '') => h('label', { class: 'pd-field' + cls }, h('span', { class: 'pd-label' }, label), control)
   const dlg = modal(
     t('gf.title', { name: groupName(g) }),
     [
-      h('p', { class: 'muted small' }, t('gf.intro')),
-      h('label', { class: 'field wide' }, t('gf.expr'), expr),
-      h('label', { class: 'field' }, t('gf.unit'), unit),
-      preview,
-      h('p', { class: 'muted small' }, t('gf.names', { names: CONTEXT_NAMES.join(', ') }))
+      h(
+        'div',
+        { class: 'pd-wide' },
+        h('p', { class: 'pd-note' }, t('gf.intro')),
+        field(t('gf.expr'), expr),
+        field(t('gf.unit'), unit, ' gf-unit'),
+        h('div', { class: 'pd-field' }, h('span', { class: 'pd-label' }, t('gf.result')), preview),
+        h(
+          'div',
+          { class: 'pd-field top' },
+          h('span', { class: 'pd-label' }, t('gf.namesLabel')),
+          h(
+            'div',
+            null,
+            h('div', { class: 'gf-names' }, ...CONTEXT_NAMES.map(n => h('button', { type: 'button', class: 'gf-name', disabled: d.store.readOnly, onclick: () => insert(n) }, n))),
+            h('p', { class: 'pd-note gf-names-note' }, t('gf.names'))
+          )
+        )
+      )
     ],
     ok => {
       if (!ok || d.store.readOnly) return
@@ -143,8 +176,10 @@ export function groupFormulaDialog(d: FormulaDeps, g: DimensionGroup): void {
       } catch (e) {
         d.status((e as Error).message, 'warn')
       }
-    }
+    },
+    t('cmd.apply')
   )
+  dlg.classList.add('print-dialog', 'gf-dialog')
   dlg.showModal()
   expr.focus()
 }

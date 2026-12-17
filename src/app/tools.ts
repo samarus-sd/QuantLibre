@@ -5,10 +5,10 @@ import { type DimensionGroup, type GroupKind, isAreaKind, type MeasureLine, type
 import { type Clip, moveClip } from '../core/clipboard'
 import { lineDepth } from '../core/derived'
 import { findRoom } from '../core/room'
-import { groupName, scaleRegionName } from '../core/names'
+import { groupName, scaleRegionName, sheetName } from '../core/names'
 import type { ProjectStore } from '../core/project'
 import { scaleCheckResult } from '../core/scaleCheck'
-import { fmt, metresPerUnitFromInsUnits, toProjectUnits } from '../core/units'
+import { fmt, fmtFixed, fmtInput, metresPerUnitFromInsUnits, toProjectUnits } from '../core/units'
 import type { CadEngine, PickedObject, PointResult, SnapMode } from '../cad/engine'
 import { t, tOr } from '../i18n'
 import { quantityOf, strokesOf } from './quantity'
@@ -27,9 +27,21 @@ export interface ToolContext {
   session: Session
   status(msg: string, kind?: 'info' | 'warn' | 'error'): void
   hint(msg: string): void
-  askNumber(title: string, label: string, initial?: number): Promise<number | null>
+  /** One value in a window: rows saying what it is for, the field with its unit and a note. Null — cancelled. */
+  askValue(o: {
+    title: string
+    info?: [string, string][]
+    label: string
+    initial?: string
+    unit?: string
+    note?: string
+    okLabel?: string
+    short?: boolean
+  }): Promise<string | null>
+  /** A question with the facts it rests on as rows. */
+  confirmRows(title: string, rows: [string, string][], text: string, okLabel: string, cancelLabel?: string): Promise<boolean>
   /** Value or dimensions of a manual measurement (and its note); null — cancelled. */
-  askManual(o: { title: string; kind: GroupKind; where: string; input?: string; note?: string }): Promise<{ input: string; note: string } | null>
+  askManual(o: { title: string; kind: GroupKind; group: string; sheet: string; placed: boolean; input?: string; note?: string; okLabel: string }): Promise<{ input: string; note: string } | null>
   confirm(title: string, text: string, okLabel?: string): Promise<boolean>
   /**
    * Run a scale change. When it changes measured values, they are listed first (was → now) and the user
@@ -594,8 +606,7 @@ export const manualTool: Tool = {
       ctx.session.setPreview({ points: at ? [at] : [], cursor: undefined, snap: undefined })
       const sheet = ctx.sheet()
       if (!sheet) return
-      const where = t(at ? 'dlg.manual.placed' : 'dlg.manual.notPlaced', { sheet: sheet.layoutName })
-      const answer = await ctx.askManual({ title: t('dlg.manual', { group: groupName(g) }), kind: g.kind, where })
+      const answer = await ctx.askManual({ title: t('dlg.manual'), kind: g.kind, group: groupName(g), sheet: sheetName(sheet.layoutName), placed: !!at, okLabel: t('cmd.add') })
       ctx.session.setPreview({ points: [] })
       if (!answer || token.cancelled) return
       const line = ctx.store.addManualLine(g.id, sheet, answer.input, at, answer.note)
@@ -714,13 +725,41 @@ async function twoPoints(ctx: ToolContext, token: ToolToken, color: string): Pro
   return { a: a.p, b: b.p, units }
 }
 
-/** Two points of a known distance: drawing units between them and the metres the user enters. Null — cancelled. */
-async function twoPointDistance(ctx: ToolContext, token: ToolToken, mpuNow: (a: Pt, b: Pt) => number): Promise<{ a: Pt; b: Pt; units: number; metres: number } | null> {
+/** A number typed in a field: a point or a comma as the decimal sign, spaces ignored; NaN when it is none. */
+function parseNumber(v: string): number {
+  return v.trim() ? Number(v.replace(',', '.').replace(/\s/g, '')) : NaN
+}
+
+/**
+ * Two points of a known distance: drawing units between them and the metres the user enters. `title` names
+ * the window by the points (the sheet or the region they lie in). Null — cancelled.
+ */
+async function twoPointDistance(
+  ctx: ToolContext,
+  token: ToolToken,
+  mpuNow: (a: Pt, b: Pt) => number,
+  title: (a: Pt, b: Pt) => string
+): Promise<{ a: Pt; b: Pt; units: number; metres: number } | null> {
   const r = await twoPoints(ctx, token, '#d32f2f')
   if (!r) return null
-  const cur = mpuNow(r.a, r.b) * r.units
-  const m = await ctx.askNumber(t('dlg.calibrate'), t('dlg.calibrate.label', { value: fmt(cur, 4) }), Number(cur.toFixed(4)))
-  if (m === null || token.cancelled) return null
+  const sheet = ctx.sheet()
+  const mpu = mpuNow(r.a, r.b)
+  const cur = mpu * r.units
+  const v = await ctx.askValue({
+    title: title(r.a, r.b),
+    info: [
+      [t('dlg.calibrate.scale'), mpuText(mpu, sheet ? ctx.store.drawing(sheet.drawingId)?.insUnits : undefined)],
+      [t('dlg.calibrate.measured'), `${fmtFixed(cur, 2)} ${t('unit.length')}`]
+    ],
+    label: t('dlg.calibrate.label'),
+    initial: fmtInput(cur, 4),
+    unit: t('unit.length'),
+    note: t('dlg.calibrate.note'),
+    okLabel: t('dlg.scaleOff.ok'),
+    short: true
+  })
+  if (v === null || token.cancelled) return null
+  const m = parseNumber(v)
   if (!(m > 0)) {
     ctx.status(t('tool.distancePositive'), 'warn')
     return null
@@ -744,9 +783,9 @@ async function applyCalibration(ctx: ToolContext, sheet: Sheet, region: ScaleReg
     ctx.status(t('tool.regionCalibrated', { name: scaleRegionName(region), value: fmt(mpu, 6), n }))
     return true
   }
-  const n = await ctx.changeScale(t('dlg.scaleChange.sheet', { sheet: sheet.layoutName }), () => ctx.store.setScale(sheet.drawingId, sheet.layoutId, mpu, 'calibration'))
+  const n = await ctx.changeScale(t('dlg.scaleChange.sheet', { sheet: sheetName(sheet.layoutName) }), () => ctx.store.setScale(sheet.drawingId, sheet.layoutId, mpu, 'calibration'))
   if (n === undefined) return false
-  ctx.status(t('tool.calibrated', { sheet: sheet.layoutName, value: fmt(mpu, 6), n }))
+  ctx.status(t('tool.calibrated', { sheet: sheetName(sheet.layoutName), value: fmt(mpu, 6), n }))
   return true
 }
 
@@ -761,10 +800,18 @@ export const calibrateTool: Tool = {
     const target = takeRegionTarget(ctx, sheet)
     ctx.hint(target ? t('tool.hint.calibrateRegion', { name: scaleRegionName(target) }) : t('tool.hint.calibrate'))
     const regionAt = (a: Pt, b: Pt) => target ?? regionOfPair(ctx, sheet, a, b)
-    const r = await twoPointDistance(ctx, token, (a, b) => {
-      const reg = regionAt(a, b)
-      return (reg && ctx.store.regionMetresPerUnit(reg)) ?? ctx.store.metresPerUnit(sheet.drawingId, sheet.layoutId)
-    })
+    const r = await twoPointDistance(
+      ctx,
+      token,
+      (a, b) => {
+        const reg = regionAt(a, b)
+        return (reg && ctx.store.regionMetresPerUnit(reg)) ?? ctx.store.metresPerUnit(sheet.drawingId, sheet.layoutId)
+      },
+      (a, b) => {
+        const reg = regionAt(a, b)
+        return reg ? t('dlg.calibrate.region', { name: scaleRegionName(reg) }) : t('dlg.calibrate', { sheet: sheetName(sheet.layoutName) })
+      }
+    )
     if (!r) return
     await applyCalibration(ctx, sheet, regionAt(r.a, r.b), r.metres / r.units)
   }
@@ -789,9 +836,22 @@ export const checkScaleTool: Tool = {
     }
     const mpu = (region && ctx.store.regionMetresPerUnit(region)) ?? ctx.store.metresPerUnit(sheet.drawingId, sheet.layoutId)
     const measured = r.units * mpu
-    const where = region ? scaleRegionName(region) : sheet.layoutName
-    const known = await ctx.askNumber(t('dlg.checkScale', { where }), t('dlg.checkScale.label', { value: fmt(measured, 4) }))
-    if (known === null || token.cancelled) return
+    const where = region ? scaleRegionName(region) : sheetName(sheet.layoutName)
+    const insUnits = ctx.store.drawing(sheet.drawingId)?.insUnits
+    const answer = await ctx.askValue({
+      title: t('dlg.checkScale', { where }),
+      info: [
+        [t('dlg.calibrate.scale'), mpuText(mpu, insUnits)],
+        [t('dlg.calibrate.measured'), `${fmtFixed(measured, 2)} ${t('unit.length')}`]
+      ],
+      label: t('dlg.calibrate.label'),
+      unit: t('unit.length'),
+      note: t('dlg.checkScale.note'),
+      okLabel: t('dlg.checkScale.ok'),
+      short: true
+    })
+    if (answer === null || token.cancelled) return
+    const known = parseNumber(answer)
     if (!(known > 0)) {
       ctx.status(t('tool.distancePositive'), 'warn')
       return
@@ -804,8 +864,20 @@ export const checkScaleTool: Tool = {
       return
     }
     const mpuNew = known / r.units
-    const insUnits = ctx.store.drawing(sheet.drawingId)?.insUnits
-    const fix = await ctx.confirm(t('dlg.scaleOff'), t('dlg.scaleOff.text', { ...vals, now: mpuText(mpu, insUnits), suggested: mpuText(mpuNew, insUnits) }), t('dlg.scaleOff.ok'))
+    const metres = (v: number) => `${fmtFixed(v, 2)} ${t('unit.length')}`
+    const fix = await ctx.confirmRows(
+      t('dlg.scaleOff'),
+      [
+        [t(region ? 'dlg.scaleOff.region' : 'dlg.scaleOff.sheet'), `${where} · ${mpuText(mpu, insUnits)}`],
+        [t('dlg.calibrate.measured'), metres(measured)],
+        [t('dlg.scaleOff.known'), metres(known)],
+        [t('dlg.scaleOff.dev'), t('dlg.scaleChange.percent', { v: fmtFixed(res.deviation * 100, 1) })],
+        [t('dlg.scaleOff.suggested'), mpuText(mpuNew, insUnits)]
+      ],
+      t('dlg.scaleOff.text'),
+      t('dlg.scaleOff.ok'),
+      t('dlg.scaleOff.keep')
+    )
     if (token.cancelled) return
     if (!fix || !(await applyCalibration(ctx, sheet, region, mpuNew))) ctx.status(t('tool.scaleOff', vals), 'warn')
   }
@@ -852,7 +924,12 @@ export const scaleRegionTool: Tool = {
     else if (choice.kind === 'ratio') scale = { metresPerUnit: choice.n * metresPerUnitFromInsUnits(ctx.store.drawing(sheet.drawingId)?.insUnits), source: 'manual' }
     else {
       ctx.hint(t('tool.hint.calibrateNew'))
-      const r = await twoPointDistance(ctx, token, () => ctx.store.metresPerUnit(sheet.drawingId, sheet.layoutId))
+      const r = await twoPointDistance(
+        ctx,
+        token,
+        () => ctx.store.metresPerUnit(sheet.drawingId, sheet.layoutId),
+        () => t('dlg.calibrate.newRegion')
+      )
       if (!r) return
       scale = { metresPerUnit: r.metres / r.units, source: 'calibration' }
     }

@@ -1,6 +1,6 @@
 // Totals "A → B": the group totals at two moments side by side — two releases of the project, a release and now,
 // or two revisions of a drawing (what its measurements gave before each later revision was added). Pure.
-import { t } from '../i18n'
+import { intlLocale, t } from '../i18n'
 import type { DrawingRef, GroupKind, GroupTotal, Project } from './model'
 import { drawingTitle, groupName } from './names'
 import { buildXlsx, type XValue, XS } from './xlsx'
@@ -71,7 +71,7 @@ export function compareTotals(from: readonly GroupTotal[], to: readonly GroupTot
  */
 export function totalsSources(p: Pick<Project, 'drawings' | 'releases'>, now: (drawingId?: string) => GroupTotal[], drawingIds?: readonly string[]): TotalsSource[] {
   const out: TotalsSource[] = [{ key: 'now', label: t('totals.now'), totals: now() }]
-  for (const r of [...(p.releases ?? [])].reverse()) out.push({ key: `release:${r.id}`, label: t('totals.release', { label: r.label, date: r.createdAt.slice(0, 10) }), totals: r.totals })
+  for (const r of [...(p.releases ?? [])].reverse()) out.push({ key: `release:${r.id}`, label: t('totals.release', { label: r.label, date: new Date(r.createdAt).toLocaleDateString(intlLocale()) }), totals: r.totals })
   for (const d of p.drawings) {
     if (drawingIds && !drawingIds.includes(d.id)) continue
     out.push(...revisionSources(d, () => now(d.id)))

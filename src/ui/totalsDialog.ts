@@ -14,6 +14,8 @@ export interface TotalsDialogOptions {
   now: (drawingId?: string) => GroupTotal[]
   /** The drawing to start with (its previous and current revision). */
   drawingId?: string
+  /** The source to compare from (a release key, `release:<id>`), against the project now. */
+  from?: string
   save: (fileName: string, data: Uint8Array) => void
 }
 
@@ -23,21 +25,23 @@ export function totalsDialog(o: TotalsDialogOptions): boolean {
   const pair = defaultPair(sources, o.drawingId)
   if (!pair) return false
   let [from, to] = pair
+  const asked = o.from ? sources.find(x => x.key === o.from) : undefined
+  if (asked) [from, to] = [asked, sources.find(x => x.key === 'now') ?? to]
   const select = (cur: string, set: (key: string) => void) => {
-    const s = h('select', null, ...sources.map(x => h('option', { value: x.key, selected: x.key === cur }, x.label)))
+    const s = h('select', { class: 'totals-sel' }, ...sources.map(x => h('option', { value: x.key, selected: x.key === cur }, x.label)))
     s.addEventListener('change', () => set(s.value))
     return s
   }
   const pick = (key: string) => sources.find(x => x.key === key)!
-  const head = h('div', { class: 'row totals-pick' })
+  const head = h('div', { class: 'totals-pick' })
   const table = h('div', { class: 'totals-table' })
   let rows: TotalsRow[] = []
   const render = () => {
     replace(
       head,
-      h('label', { class: 'field' }, t('totals.from'), select(from.key, k => ((from = pick(k)), render()))),
-      h('button', { type: 'button', class: 'iconbtn', 'aria-label': t('totals.swap'), dataset: { tip: t('totals.swap') }, onclick: () => (([from, to] = [to, from]), render()) }, icon('refresh', 'ico sm')),
-      h('label', { class: 'field' }, t('totals.to'), select(to.key, k => ((to = pick(k)), render())))
+      h('label', { class: 'totals-side' }, h('span', { class: 'pd-label' }, t('totals.from')), select(from.key, k => ((from = pick(k)), render()))),
+      h('button', { type: 'button', class: 'btn pd-icon-btn', 'aria-label': t('totals.swap'), dataset: { tip: t('totals.swap') }, onclick: () => (([from, to] = [to, from]), render()) }, icon('swap', 'ico sm')),
+      h('label', { class: 'totals-side' }, h('span', { class: 'pd-label' }, t('totals.to')), select(to.key, k => ((to = pick(k)), render())))
     )
     rows = compareTotals(from.totals, to.totals, o.project)
     const mixed = !!from.drawingId !== !!to.drawingId || (from.drawingId && to.drawingId && from.drawingId !== to.drawingId)
@@ -64,8 +68,8 @@ export function totalsDialog(o: TotalsDialogOptions): boolean {
                   h('td', null, r.name),
                   h('td', { class: 'num', title: r.fromPending ? t('totals.pending', { value: fmt(r.fromPending, 3) }) : '' }, num(r.from, r.kind), r.fromPending ? h('span', { class: 'muted' }, ' *') : null),
                   h('td', { class: 'num', title: r.toPending ? t('totals.pending', { value: fmt(r.toPending, 3) }) : '' }, num(r.to, r.kind), r.toPending ? h('span', { class: 'muted' }, ' *') : null),
-                  h('td', { class: 'num strong' }, r.diff === 0 ? '0' : `${r.diff > 0 ? '+' : '−'}${fmt(Math.abs(r.diff), r.kind === 'count' ? 0 : 3)}`),
-                  h('td', { class: 'num' }, r.share === undefined ? '' : `${r.share > 0 ? '+' : r.share < 0 ? '−' : ''}${fmt(Math.abs(r.share) * 100, 1)} %`),
+                  r.diff === 0 ? h('td', { class: 'num muted' }, '—') : h('td', { class: 'num strong' }, `${r.diff > 0 ? '+' : '−'}${fmt(Math.abs(r.diff), r.kind === 'count' ? 0 : 3)}`),
+                  h('td', { class: 'num' + (r.share ? '' : ' muted') }, r.share === undefined ? '' : r.share === 0 ? '—' : `${r.share > 0 ? '+' : '−'}${fmt(Math.abs(r.share) * 100, 1)} %`),
                   h('td', { class: 'muted' }, t(`unit.${r.kind}`))
                 )
               )
@@ -80,7 +84,7 @@ export function totalsDialog(o: TotalsDialogOptions): boolean {
     'button',
     {
       type: 'button',
-      class: 'btn small',
+      class: 'btn',
       onclick: () => {
         const title = t('totals.title2', { from: from.label, to: to.label })
         o.save(`${title}.xlsx`, totalsXlsx(from.label, to.label, rows, title))
@@ -89,8 +93,10 @@ export function totalsDialog(o: TotalsDialogOptions): boolean {
     icon('xlsx', 'ico xs'),
     t('totals.save')
   )
-  const dlg = modal(t('totals.title'), [h('p', { class: 'muted' }, t('totals.intro')), head, table, h('div', { class: 'row' }, saveBtn)], () => undefined, t('cmd.close'), false)
-  dlg.classList.add('wide')
+  const dlg = modal(t('totals.title'), [h('div', { class: 'pd-wide totals-body' }, h('p', { class: 'pd-note' }, t('totals.intro')), head, table)], () => undefined, t('cmd.close'), false)
+  dlg.classList.add('print-dialog', 'totals-dialog')
+  saveBtn.style.marginRight = 'auto'
+  dlg.querySelector('.dlg-buttons')?.prepend(saveBtn)
   dlg.showModal()
   return true
 }

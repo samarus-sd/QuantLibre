@@ -9,6 +9,7 @@ import { quantitiesDoc } from '../src/core/quantities'
 import { buildPackage } from '../src/core/package'
 import type { Project } from '../src/core/model'
 import projectSchema from '../docs/format/project.schema.json'
+import { newTemplate } from '../src/core/printTemplate'
 import quantitiesSchema from '../docs/format/quantities.schema.json'
 import packageSchema from '../docs/format/package.schema.json'
 
@@ -87,6 +88,9 @@ function richProject(): Project {
   st.addWorkbookRow({ description: 'Bad', qty: 'nope' })
   const b = st.addBoq({ name: 'bill.xlsx', fileId: 'b'.repeat(64), size: 100, sheet: 'Bill', qtyCol: 'D', codeCol: 'A' })
   st.setBoqLinks(b.id, [{ row: 4, rowId: row.id }, { row: 5, groupId: doors.id }])
+  const tpl = newTemplate('Company', 'tpl-1', '2026-12-16T00:00:00Z')
+  st.savePrintTemplate({ ...tpl, logo: { fileId: 'c'.repeat(64), name: 'logo.png', size: 10 }, header: '{project}' })
+  st.savePrintTemplate({ ...tpl, id: 'tpl-2', name: 'Blank', blank: { fileId: 'd'.repeat(64), name: 'frame.pdf', size: 99, page: 0, widthMm: 420, heightMm: 297, drawing: { x: 10, y: 10, w: 400, h: 230 }, legend: { x: 10, y: 245, w: 200, h: 40 }, texts: [{ x: 300, y: 260, size: 9, text: '{sheet}', align: 'right', bold: true }] } })
   return st.project as Project
 }
 

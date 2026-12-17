@@ -14,6 +14,7 @@ import { cleanZoneFilter } from './project'
 import { MAX_DESCRIPTION, MAX_ROWS, normalizeRows } from './workbook'
 import { FORMULA_MAX, isVariableName } from './formula'
 import { defaultStatuses, statusesOf, statusName } from './lineStatus'
+import { PRINT_LIMITS, readPrintTemplate, STANDARD_TEMPLATE_ID } from './printTemplate'
 
 const MAX_STR = 500
 const MAX_ITEMS = 200_000
@@ -292,6 +293,7 @@ function validate(input: unknown): Project {
     variables: o.variables === undefined ? undefined : each(arr(o.variables, 'variables', 1000), (v, i) => variable(v, `variables[${i}]`)),
     currency: o.currency === undefined ? undefined : str(o.currency, 'currency').trim().slice(0, 8) || undefined,
     boqs: o.boqs === undefined ? undefined : each(arr(o.boqs, 'boqs', 100), (b, i) => boq(b, `boqs[${i}]`)),
+    printTemplates: o.printTemplates === undefined ? undefined : each(arr(o.printTemplates, 'printTemplates', PRINT_LIMITS.templates), (v, i) => readPrintTemplate(v, `printTemplates[${i}]`, fail)),
     releases: o.releases === undefined ? undefined : each(arr(o.releases, 'releases', 10_000), (r, i) => {
       const x = obj(r, `releases[${i}]`)
       return {
@@ -321,6 +323,10 @@ function validate(input: unknown): Project {
   if (p.scaleRegions) p.scaleRegions = unique(p.scaleRegions, 'scaleRegions')
   if (p.workbook) p.workbook = unique(p.workbook, 'workbook')
   if (p.boqs) p.boqs = unique(p.boqs, 'boqs')
+  if (p.printTemplates) {
+    p.printTemplates = unique(p.printTemplates.filter(x => x.id !== STANDARD_TEMPLATE_ID), 'printTemplates')
+    if (!p.printTemplates.length) delete p.printTemplates
+  }
   p.statuses = unique(p.statuses!, 'statuses')
   if (!p.statuses.length) p.statuses = defaultStatuses()
   // a measurement of an unknown status, or of the first one, has none (the first one)

@@ -88,6 +88,18 @@ export function fmt(v: number, digits = 3): string {
   return f.format(v)
 }
 
+/** Number with exactly `digits` decimals (12,50), for columns of values to compare. */
+export function fmtFixed(v: number, digits: number): string {
+  if (!Number.isFinite(v)) return '—'
+  const key = `${intlLocale()}|${digits}|fixed`
+  let f = nf.get(key)
+  if (!f) {
+    f = new Intl.NumberFormat(intlLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    nf.set(key, f)
+  }
+  return f.format(v)
+}
+
 /** Number to edit in a field: the decimal sign of the UI locale, no grouping (1234,5), a plain minus. */
 export function fmtInput(v: number, digits = 3): string {
   if (!Number.isFinite(v)) return ''

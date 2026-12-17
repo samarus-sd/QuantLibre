@@ -131,7 +131,7 @@ describe('multipliers', () => {
     st.setLineMultiplier([a.id], 3)
     const csv = quantitiesCsv(st.project as Project, {}, '.')
     const rows = csv.trim().split('\r\n')
-    expect(rows[0]).toContain('Measured;×;Exact;Up;')
+    expect(rows[0]).toContain('Measured;×;Exact;Rounded up;')
     expect(rows.find(r => r.includes(a.id))).toContain(';1;3;3;3;m²;')
     // total: the quantities
     expect(rows.find(r => r.includes(';Total;'))).toContain(';4;4;m²;')
@@ -152,7 +152,7 @@ describe('rounding', () => {
     const { st } = setup()
     st.setRounding('cent')
     expect(st.project.rounding).toBe('cent')
-    expect(quantitiesCsv(st.project as Project, {}, '.').split('\r\n')[0]).toContain('Exact;Up 0.01;')
+    expect(quantitiesCsv(st.project as Project, {}, '.').split('\r\n')[0]).toContain('Exact;Rounded up (0.01);')
     st.setRounding('none')
     const head = quantitiesCsv(st.project as Project, {}, '.').split('\r\n')[0]
     expect(head).toContain('Exact;Unit')

@@ -33,6 +33,7 @@
     "variables": { "type": "array", "items": { "$ref": "#/$defs/variable" } },
     "currency": { "type": "string", "maxLength": 8 },
     "boqs": { "type": "array", "items": { "$ref": "#/$defs/boq" } },
+    "printTemplates": { "type": "array", "items": { "$ref": "#/$defs/printTemplate" } },
     "history": { "type": "array", "items": { "$ref": "#/$defs/historyEntry" } }
   },
   "$defs": {
@@ -327,6 +328,83 @@
         "expr": { "$ref": "#/$defs/formula" },
         "unit": { "type": "string" },
         "note": { "type": "string" }
+      }
+    },
+    "printFile": {
+      "type": "object",
+      "required": ["fileId", "name", "size"],
+      "additionalProperties": false,
+      "description": "A file of a print template (a logo picture, a blank PDF) kept with the project by its SHA-256.",
+      "properties": { "fileId": { "$ref": "#/$defs/sha256" }, "name": { "type": "string" }, "size": { "type": "number", "minimum": 0 } }
+    },
+    "paperRect": {
+      "type": "object",
+      "required": ["x", "y", "w", "h"],
+      "additionalProperties": false,
+      "description": "A rectangle on paper, millimetres from the page's top left corner.",
+      "properties": { "x": { "type": "number", "minimum": 0 }, "y": { "type": "number", "minimum": 0 }, "w": { "type": "number", "minimum": 5 }, "h": { "type": "number", "minimum": 5 } }
+    },
+    "printTemplate": {
+      "type": "object",
+      "required": ["id", "name", "paper", "landscape", "margin", "legend", "cells", "titleHeight", "createdAt"],
+      "additionalProperties": false,
+      "description": "How a sheet is laid out when printed to PDF. Texts may hold fields in braces: {project} {drawing} {file} {sheet} {revision} {scale} {date} {page} {pages} {paper}; {{ and }} write a brace.",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "maxLength": 200 },
+        "paper": { "enum": ["A4", "A3", "A2", "A1", "A0", "Letter", "Tabloid"] },
+        "landscape": { "type": "boolean" },
+        "margin": { "type": "number", "minimum": 0, "maximum": 50, "description": "Millimetres." },
+        "legend": { "enum": ["bottom", "right", "none"] },
+        "cells": {
+          "type": "array",
+          "maxItems": 12,
+          "description": "Title block cells, left to right.",
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "additionalProperties": false,
+            "properties": { "label": { "type": "string", "maxLength": 300 }, "value": { "type": "string", "maxLength": 300 }, "width": { "type": "number", "minimum": 0.1, "maximum": 10, "description": "Share of the title block width; absent — 1." } }
+          }
+        },
+        "titleHeight": { "type": "number", "minimum": 6, "maximum": 80, "description": "Millimetres." },
+        "logo": { "$ref": "#/$defs/printFile" },
+        "header": { "type": "string", "maxLength": 300 },
+        "footer": { "type": "string", "maxLength": 300 },
+        "blank": {
+          "type": "object",
+          "required": ["fileId", "name", "size", "page", "widthMm", "heightMm", "drawing", "texts"],
+          "additionalProperties": false,
+          "description": "A page of the company's own PDF printed under the sheet; the settings above apart from the name are then not used.",
+          "properties": {
+            "fileId": { "$ref": "#/$defs/sha256" },
+            "name": { "type": "string" },
+            "size": { "type": "number", "minimum": 0 },
+            "page": { "type": "integer", "minimum": 0, "description": "Page of the PDF, from 0." },
+            "widthMm": { "type": "number", "minimum": 20 },
+            "heightMm": { "type": "number", "minimum": 20 },
+            "drawing": { "$ref": "#/$defs/paperRect" },
+            "legend": { "$ref": "#/$defs/paperRect" },
+            "texts": {
+              "type": "array",
+              "maxItems": 60,
+              "items": {
+                "type": "object",
+                "required": ["x", "y", "size", "text"],
+                "additionalProperties": false,
+                "properties": {
+                  "x": { "type": "number", "minimum": 0 },
+                  "y": { "type": "number", "minimum": 0 },
+                  "size": { "type": "number", "minimum": 3, "maximum": 72, "description": "Points." },
+                  "text": { "type": "string", "maxLength": 300 },
+                  "align": { "enum": ["left", "center", "right"] },
+                  "bold": { "const": true }
+                }
+              }
+            }
+          }
+        },
+        "createdAt": { "type": "string" }
       }
     },
     "boq": {

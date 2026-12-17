@@ -16,7 +16,7 @@ export interface WorkbookDeps {
   store: ProjectStore
   calc(): Calc
   status(msg: string, kind?: 'info' | 'warn' | 'error'): void
-  confirm(title: string, text: string, ok?: string): Promise<boolean>
+  confirm(title: string, text: string, ok?: string, opts?: { danger?: boolean; note?: string }): Promise<boolean>
   /** Select a group in the tree and show its measurements. */
   showGroup(id: string): void
   variables(): void
@@ -231,7 +231,7 @@ export class WorkbookPane {
     const rows = this.p.workbook ?? []
     const r = rows.find(x => x.id === id)
     const kids = rows.filter(x => x.parentId === id).length
-    if (kids && !(await this.d.confirm(t('wb.delete.title'), t('wb.delete.text', { name: firstLine(r?.description ?? '') || r?.code || '…' }), t('cmd.delete')))) return
+    if (kids && !(await this.d.confirm(t('wb.delete.title'), t('wb.delete.text', { name: firstLine(r?.description ?? '') || r?.code || '…' }), t('cmd.delete'), { danger: true, note: t('dlg.canUndo') }))) return
     const i = rows.findIndex(x => x.id === id)
     this.run(() => {
       const n = this.d.store.removeWorkbookRows([id])

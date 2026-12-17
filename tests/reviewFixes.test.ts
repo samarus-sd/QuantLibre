@@ -32,6 +32,15 @@ describe('templates add a group once', () => {
     const st = new ProjectStore(emptyProject())
     expect(st.applyTemplate({ name: 'x.csv', groups: csv.groups, zoneCategories: [] }).groups).toBe(1)
   })
+
+  it('tells in advance which rows are new (what the CSV window marks)', () => {
+    const st = new ProjectStore(emptyProject())
+    const g = { name: 'Walls', kind: 'length' as const, folder: ['Shell'] }
+    st.applyTemplate({ name: 'A', groups: [g], zoneCategories: [] })
+    const rows = [{ ...g, name: 'WALLS' }, { ...g, name: 'Doors', kind: 'count' as const, folder: [] }, { ...g, name: 'Doors', kind: 'count' as const, folder: [] }]
+    expect([...st.newTemplateGroups(rows)]).toEqual([1])
+    expect(st.applyTemplate({ name: 'B', groups: rows, zoneCategories: [] }).groups).toBe(1)
+  })
 })
 
 describe('cut-outs saved with a revision', () => {

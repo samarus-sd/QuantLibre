@@ -27,6 +27,16 @@ export function detectLocale(saved?: string | null): Locale {
   return isLocale(saved) ? saved : 'en'
 }
 
+/**
+ * The CAD engine's own visible texts (its notification centre, messages, progress) in a language:
+ * the `cadui.<path>` keys without the prefix. The engine has no Spanish or Russian of its own.
+ */
+export function engineTexts(l: Locale = current): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(LOCALES[l].messages)) if (k.startsWith('cadui.')) out[k.slice('cadui.'.length)] = v
+  return out
+}
+
 export function getLocale(): Locale {
   return current
 }

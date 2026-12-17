@@ -3,6 +3,7 @@
 // Names typed by the user are shown as they are.
 import { LOCALES, type Locale, t, tIn } from '../i18n'
 import type { DimensionGroup, DrawingRef, MeasureLine, Project, ScaleRegion, ZoneCategory } from './model'
+import { PICTURE_SHEET_NAME } from './fileKinds'
 
 export type BuiltinZoneCategory = 'floor' | 'room'
 export const BUILTIN_ZONE_CATEGORIES: BuiltinZoneCategory[] = ['floor', 'room']
@@ -45,4 +46,15 @@ export function zoneCategoryName(c: Pick<ZoneCategory, 'name' | 'builtin'>): str
 /** "Region 2" / "Viewport 3" until the user names it. */
 export function scaleRegionName(r: Pick<ScaleRegion, 'name' | 'n' | 'viewportId'>): string {
   return r.name ?? t(r.viewportId ? 'scaleRegion.viewportName' : 'scaleRegion.defaultName', { n: r.n })
+}
+
+/**
+ * A sheet name as the user reads it. PDF pages and pictures are stored under fixed English names ("Page 2 (A-101)",
+ * "Picture") so measurements keep pointing at them; on screen they read in the interface language.
+ */
+export function sheetName(name: string): string {
+  if (name === PICTURE_SHEET_NAME) return t('sheet.picture')
+  const m = /^Page (\d+)(?: \((.*)\))?$/.exec(name)
+  if (!m) return name
+  return m[2] !== undefined ? t('sheet.pageLabel', { n: m[1], label: m[2] }) : t('sheet.page', { n: m[1] })
 }

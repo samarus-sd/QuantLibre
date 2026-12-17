@@ -9,6 +9,7 @@ export type PdfWorkerRequest =
   | { id: number; op: 'open'; data: ArrayBuffer; maxPages: number }
   | { id: number; op: 'page'; doc: number; page: number; annotations: boolean; images: boolean }
   | { id: number; op: 'close'; doc: number }
+  | { id: number; op: 'render'; doc: number; page: number; widthPx: number }
 
 export interface PdfOpened {
   doc: number
@@ -37,9 +38,12 @@ export interface PdfExtracted {
   ms: number
 }
 
+/** A page drawn as a picture: RGBA, rows top down; null — this build cannot draw pages. */
+export type PdfRendered = { width: number; height: number; rgba: Uint8ClampedArray } | null
+
 /** Why a file could not be opened (FPDF_GetLastError). */
 export type PdfOpenFailure = 'password' | 'invalid'
 
 export type PdfWorkerResponse =
-  | { id: number; ok: true; result: PdfOpened | PdfExtracted | null }
+  | { id: number; ok: true; result: PdfOpened | PdfExtracted | PdfRendered | null }
   | { id: number; ok: false; error: string; failure?: PdfOpenFailure; /** The module trapped: the worker is unusable. */ fatal?: boolean }
